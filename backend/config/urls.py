@@ -1,3 +1,4 @@
+import os
 from django.contrib import admin
 from django.urls import path, include
 from django.http import JsonResponse
@@ -12,8 +13,11 @@ admin.site.site_header = "Finovo Administration"
 admin.site.site_title = "Finovo Admin Portal"
 admin.site.index_title = "Welcome to Finovo Admin Portal"
 
+# Secret Django Admin URL slug (configured via DJANGO_ADMIN_URL in .env)
+ADMIN_URL = os.getenv('DJANGO_ADMIN_URL', 'ctrl-vault-9x4m').strip('/') or 'ctrl-vault-9x4m'
+
 urlpatterns = [
-    path('admin/', admin.site.urls),
+    path(f'{ADMIN_URL}/', admin.site.urls),
     path('health/', health_check, name='health_check'),
 
     # API v1

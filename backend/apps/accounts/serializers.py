@@ -55,7 +55,7 @@ class RegisterSerializer(serializers.ModelSerializer):
         if not value or not value.strip():
             raise serializers.ValidationError("Referral code is required for registration.")
         code = value.strip().upper()
-        if not User.objects.filter(referral_code=code).exists():
+        if not User.objects.filter(referral_code=code, is_demo=False).exists():
             raise serializers.ValidationError("Invalid referral code. Please enter a valid sponsor code.")
         return code
 
@@ -73,7 +73,7 @@ class RegisterSerializer(serializers.ModelSerializer):
 
         # Link parent via referral code (compulsory)
         try:
-            parent = User.objects.get(referral_code=referral_code)
+            parent = User.objects.get(referral_code=referral_code, is_demo=False)
             user.parent = parent
         except User.DoesNotExist:
             raise serializers.ValidationError({'referral_code': 'Invalid referral code.'})

@@ -1,6 +1,6 @@
 from decimal import Decimal
 from unittest.mock import patch
-from datetime import date
+from datetime import date, timedelta
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from django.utils import timezone
@@ -665,6 +665,146 @@ class UnlimitedEarningBypassTests(TestCase):
         self.assertEqual(len(commissions), 0)
         reg_sponsor.wallet.refresh_from_db()
         self.assertEqual(reg_sponsor.wallet.balance, Decimal('0.00'))
+
+
+class DemoAccountIsolationTests(TestCase):
+    def setUp(self):
+        self.plan = Plan.objects.create(
+            name='Starter Package',
+            cost=Decimal('120.00'),
+            trading_capital=Decimal('100.00'),
+            max_return_factor=Decimal('3.00'),
+            max_total_return=Decimal('350.00'),
+            weekly_roi_rate=Decimal('5.00'),
+            is_active=True,
+        )
+
+    def test_demo_income_and_roi_do_not_credit_company_wallet_or_send_email(self):
+        from django.core import mail
+        from django.test import override_settings
+        from apps.notifications.models import Notification
+        from apps.wallet.models import CompanyWallet
+        from apps.investments.tasks import distribute_weekly_roi_task
+
+        company_wallet = CompanyWallet.get_wallet()
+        initial_company_bal = company_wallet.balance
+
+        demo_user = make_user('demo_iso@test.com', 'demo_iso')
+        demo_user.is_demo = True
+        demo_user.save(update_fields=['is_demo'])
+
+        inv = make_active_investment(demo_user, self.plan, '120.00')
+        inv.start_date = timezone.now().date() - timedelta(days=14)
+        inv.save(update_fields=['start_date'])
+
+        with override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend'):
+            distribute_direct_income(inv)
+            result = distribute_weekly_roi_task()
+
+        self.assertEqual(result['processed'], 0)
+        self.assertEqual(result['demo_processed'], 1)
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertTrue(Notification.objects.filter(user=demo_user).exists())
+
+        company_wallet.refresh_from_db()
+        self.assertEqual(company_wallet.balance, initial_company_bal)
+
+        demo_user.wallet.refresh_from_db()
+        self.assertGreater(demo_user.wallet.balance, Decimal('0.00'))
+
+    def test_create_demo_account_command_with_referrals_is_isolated(self):
+        from datetime import timedelta
+        from django.core.management import call_command
+        from apps.wallet.models import CompanyWallet
+
+        real_user = make_user('real_user@test.com', 'real_user')
+        company_wallet = CompanyWallet.get_wallet()
+        initial_company_bal = company_wallet.balance
+
+        start_d = (timezone.now().date() - timedelta(days=30)).isoformat()
+        call_command(
+            'create_demo_account',
+            '--email', 'aarav.sharma@test.com',
+            '--start-date', start_d,
+            '--plan', 'Starter Package',
+            '--with-referrals',
+            '--directs', '4',
+            '--with-withdrawals',
+        )
+
+        demo_lead = User.objects.get(email='aarav.sharma@test.com')
+        self.assertTrue(demo_lead.is_demo)
+        self.assertIsNone(demo_lead.parent)
+
+        # Ensure generated downlines, hashes, addresses, and descriptions never contain "demo"
+        for child in User.objects.filter(is_demo=True).exclude(pk=demo_lead.pk):
+            self.assertNotIn('demo', child.email.lower())
+            self.assertNotIn('demo', child.username.lower())
+            self.assertEqual(child.country, 'India')
+        for inv in Investment.objects.filter(user__is_demo=True):
+            self.assertNotIn('demo', inv.deposit_txn_hash.lower())
+            self.assertNotIn('demo', inv.deposit_sender_address.lower())
+        from apps.transactions.models import Withdrawal
+        for w in Withdrawal.objects.filter(user__is_demo=True):
+            self.assertNotIn('demo', w.wallet_address.lower())
+            self.assertNotIn('demo', w.txn_hash.lower())
+        for tx in WalletTransaction.objects.filter(wallet__user__is_demo=True):
+            self.assertNotIn('demo', tx.description.lower())
+
+        # Real users and CompanyWallet are completely untouched
+        self.assertEqual(User.objects.filter(is_demo=False).count(), 1)
+        self.assertEqual(User.objects.filter(is_demo=True).count(), 9)  # 1 root + 4 L1 + 4 L2..L5
+        company_wallet.refresh_from_db()
+        self.assertEqual(company_wallet.balance, initial_company_bal)
+        real_user.wallet.refresh_from_db()
+        self.assertEqual(real_user.wallet.balance, Decimal('0.00'))
+
+        # Demo lead earned ROI, direct income, and referral ROI
+        demo_lead.wallet.refresh_from_db()
+        self.assertGreater(demo_lead.wallet.total_roi_earned, Decimal('0.00'))
+        self.assertGreater(demo_lead.wallet.total_direct_income, Decimal('0.00'))
+        self.assertGreater(demo_lead.wallet.total_referral_income, Decimal('0.00'))
+        self.assertGreater(demo_lead.wallet.total_withdrawn, Decimal('0.00'))
+
+    def test_demo_referral_code_rejected_and_demo_tickets_hidden_from_admin(self):
+        from rest_framework.test import APIClient
+        from apps.accounts.serializers import RegisterSerializer
+        from apps.support.models import Ticket
+
+        demo_user = make_user('demo_ref@test.com', 'demo_ref')
+        demo_user.is_demo = True
+        demo_user.save(update_fields=['is_demo'])
+
+        # 1. Public registration rejects demo user's referral code
+        ser = RegisterSerializer(data={
+            'email': 'newreal@test.com',
+            'username': 'newreal',
+            'first_name': 'New',
+            'last_name': 'Real',
+            'password': 'StrongPassword123!',
+            'password2': 'StrongPassword123!',
+            'referral_code': demo_user.referral_code,
+        })
+        self.assertFalse(ser.is_valid())
+        self.assertIn('referral_code', ser.errors)
+
+        # 2. Support ticket from demo user is excluded from real admin overview & ticket list
+        Ticket.objects.create(user=demo_user, subject='Demo ticket', status=Ticket.Status.OPEN)
+        admin = make_user('adm_check@test.com', 'adm_check')
+        admin.role = User.Role.ADMIN
+        admin.is_staff = True
+        admin.save(update_fields=['role', 'is_staff'])
+
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        ov_res = client.get('/api/v1/admin-panel/overview/')
+        self.assertEqual(ov_res.status_code, 200)
+        self.assertEqual(ov_res.data['support']['open_tickets'], 0)
+
+        tkt_res = client.get('/api/v1/admin-panel/tickets/?status=all')
+        self.assertEqual(tkt_res.status_code, 200)
+        self.assertEqual(tkt_res.data['count'], 0)
+
 
 
 

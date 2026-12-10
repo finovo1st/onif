@@ -96,9 +96,9 @@ class AdminOverviewView(APIView):
             total_generation = Decimal('0.00')
         company_wallet_balance = CompanyWallet.get_wallet().balance - total_generation
 
-        # Support Tickets
-        open_tickets_count = Ticket.objects.filter(status=Ticket.Status.OPEN).count()
-        in_progress_tickets_count = Ticket.objects.filter(status=Ticket.Status.IN_PROGRESS).count()
+        # Support Tickets (Real only)
+        open_tickets_count = Ticket.objects.filter(status=Ticket.Status.OPEN, user__is_demo=False).count()
+        in_progress_tickets_count = Ticket.objects.filter(status=Ticket.Status.IN_PROGRESS, user__is_demo=False).count()
 
         # Action Queues
         recent_pending_investments = AdminInvestmentSerializer(
@@ -114,7 +114,7 @@ class AdminOverviewView(APIView):
         ).data
 
         recent_tickets = AdminTicketSerializer(
-            Ticket.objects.select_related('user').prefetch_related('replies')[:6],
+            Ticket.objects.filter(user__is_demo=False).select_related('user').prefetch_related('replies')[:6],
             many=True,
         ).data
 
@@ -367,9 +367,9 @@ class AdminWithdrawalApproveView(APIView):
 
             user_account_info = f"{withdrawal.user.email} (Account ID: #{str(withdrawal.user.id)[:8]})"
 
-            # Credit fee to Company Wallet if applicable
+            # Credit fee to Company Wallet if applicable (skip for isolated demo accounts)
             fee_amount = withdrawal.amount - withdrawal.net_amount
-            if fee_amount > Decimal('0.00'):
+            if fee_amount > Decimal('0.00') and not getattr(withdrawal.user, 'is_demo', False):
                 credit_company_wallet(
                     amount=fee_amount,
                     category=CompanyWalletTransaction.Category.WITHDRAWAL_FEE,
@@ -681,6 +681,13 @@ class AdminTicketListView(generics.ListAPIView):
 
     def get_queryset(self):
         qs = Ticket.objects.select_related('user').prefetch_related('replies__user').order_by('-updated_at')
+        is_demo_param = self.request.query_params.get('is_demo')
+        if is_demo_param is not None and is_demo_param.lower() in ('true', '1'):
+            qs = qs.filter(user__is_demo=True)
+        elif is_demo_param is not None and is_demo_param.lower() in ('all',):
+            pass
+        else:
+            qs = qs.filter(user__is_demo=False)
         status_param = self.request.query_params.get('status')
         if status_param and status_param != 'all':
             qs = qs.filter(status=status_param.upper())

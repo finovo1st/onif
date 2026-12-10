@@ -66,7 +66,7 @@ def send_notification_email(
         except Exception as exc:
             logger.error(f"[Notification] Failed to create in-app notification: {exc}")
 
-    if send_email and user and getattr(user, 'email', None):
+    if send_email and user and getattr(user, 'email', None) and not getattr(user, 'is_demo', False):
         subject = email_subject or f"[FINOVO] {title}"
         context = {
             'subject': subject,

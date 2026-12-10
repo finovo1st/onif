@@ -1,0 +1,158 @@
+# ==============================================================================
+# FINOVO LOCAL DEVELOPMENT & TESTING STACK
+# ==============================================================================
+# Usage (from project root):
+#   docker compose -f docker-compose.dev.yml up -d --build
+#   docker compose -f docker-compose.dev.yml exec -T backend python manage.py test
+#
+# Access:
+#   - Landing Page: http://localhost:8080/
+#   - Member/Admin: http://localhost:8080/app
+#   - Django API:   http://localhost:8000/api/v1/
+#   - Django Admin: http://localhost:8080/ctrl-vault-9x4m/ (or $DJANGO_ADMIN_URL)
+# ==============================================================================
+
+x-django-dev-env: &django-dev-env
+  DJANGO_SETTINGS_MODULE: config.settings.development
+  DEBUG: "True"
+  SECRET_KEY: ${SECRET_KEY:-django-insecure-dev-key-local-only}
+  DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-investment_db}
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/0
+  ALLOWED_HOSTS: "*"
+  CSRF_TRUSTED_ORIGINS: http://localhost:${DEV_HTTP_PORT:-8080},http://127.0.0.1:${DEV_HTTP_PORT:-8080},http://localhost:8000,http://127.0.0.1:8000,http://localhost,http://127.0.0.1
+  SECURE_SSL_REDIRECT: "False"
+  DJANGO_ADMIN_URL: ${DJANGO_ADMIN_URL:-ctrl-vault-9x4m}
+  # Console email backend prints OTPs and emails to `docker compose logs backend`
+  EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
+  EMAIL_HOST: ${EMAIL_HOST:-smtp.gmail.com}
+  EMAIL_PORT: ${EMAIL_PORT:-587}
+  EMAIL_USE_TLS: ${EMAIL_USE_TLS:-True}
+  EMAIL_USE_SSL: ${EMAIL_USE_SSL:-False}
+  EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+  EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+  DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-FINOVO <noreply@finovo.local>}
+  DJANGO_SUPERUSER_USERNAME: ${DJANGO_SUPERUSER_USERNAME:-admin}
+  DJANGO_SUPERUSER_EMAIL: ${DJANGO_SUPERUSER_EMAIL:-admin@finovo.com}
+  DJANGO_SUPERUSER_PASSWORD: ${DJANGO_SUPERUSER_PASSWORD:-admin123}
+
+x-django-dev-volumes: &django-dev-volumes
+  - ./backend:/app
+  - media_dev_data:/app/media
+  - static_dev_data:/app/static
+  - log_dev_data:/app/logs
+
+services:
+
+  # ───────────────────────────────────────────────────────── PostgreSQL ─────
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-investment_db}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-investment_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────────────────────── Redis ─────
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_dev_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────── Django Backend (dev) ─────
+  backend:
+    build: ./backend
+    command: python manage.py runserver 0.0.0.0:8000
+    volumes: *django-dev-volumes
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *django-dev-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ────────────────────────────────────────────────────── Celery Worker ─────
+  celery_worker:
+    build: ./backend
+    entrypoint: []
+    command: celery -A config worker --loglevel=info --concurrency=2 -E
+    volumes: *django-dev-volumes
+    environment:
+      <<: *django-dev-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────────────── Celery Beat ─────
+  celery_beat:
+    build: ./backend
+    entrypoint: []
+    command: celery -A config beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    volumes: *django-dev-volumes
+    environment:
+      <<: *django-dev-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+  # ────────────────────────────────────── Nginx (Frontend + API Proxy) ─────
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "${DEV_HTTP_PORT:-8080}:80"
+    environment:
+      DJANGO_ADMIN_URL: ${DJANGO_ADMIN_URL:-ctrl-vault-9x4m}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        ADMIN_SLUG=$$(printf '%s' "$$DJANGO_ADMIN_URL" | sed 's|^/*||; s|/*$$||')
+        sed "s|__DJANGO_ADMIN_URL__|$${ADMIN_SLUG:-ctrl-vault-9x4m}|g" /etc/nginx/conf.d/default.conf.template > /etc/nginx/conf.d/default.conf
+        exec nginx -g 'daemon off;'
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf.template:ro
+      - ./frontend:/usr/share/nginx/html:ro
+      - static_dev_data:/app/static:ro
+      - media_dev_data:/app/media:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  postgres_dev_data:
+  redis_dev_data:
+  media_dev_data:
+  static_dev_data:
+  log_dev_data:

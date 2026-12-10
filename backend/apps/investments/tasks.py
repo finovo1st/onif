@@ -69,23 +69,11 @@ def distribute_direct_income_task(self, investment_id: str):
         raise self.retry(exc=exc)
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=300)
-def distribute_weekly_roi_task(self):
-    """
-    Celery beat task: distribute ROI for all ACTIVE investments using daywise calculation.
-    Scheduled every Saturday (configured in CELERY_BEAT_SCHEDULE).
-
-    For each active investment:
-    1. Calculate prorated ROI based on elapsed Monday-to-Friday profit days (weekly_roi_rate / 5 * profit_days)
-    2. Credit investor's wallet (capped at remaining_return)
-    3. Distribute 18.75% ROI commissions up 5 levels to oldest active plans
-    4. Mark investment COMPLETED if max_return is reached
-    """
-    logger.info(f"[ROI Engine] Starting weekly ROI distribution (daywise) at {timezone.now()}")
-
+def _run_roi_batch(is_demo: bool) -> tuple[int, int, int]:
+    """Process weekly ROI for either real (is_demo=False) or isolated demo (is_demo=True) investments."""
     active_investments = Investment.objects.filter(
         status=Investment.Status.ACTIVE,
-        user__is_demo=False,
+        user__is_demo=is_demo,
     ).select_related('user', 'plan').order_by('id')
 
     total = 0
@@ -99,7 +87,6 @@ def distribute_weekly_roi_task(self):
             if roi_credited > 0:
                 total += 1
 
-                # Send notification to user
                 investment.refresh_from_db(fields=['status'])
                 if investment.status == Investment.Status.COMPLETED:
                     completed += 1
@@ -124,15 +111,35 @@ def distribute_weekly_roi_task(self):
                 f"[ROI Engine] Failed to process investment {investment.id}: {exc}",
                 exc_info=True,
             )
-            # Continue processing other investments even if one fails
+
+    return total, completed, errors
+
+
+@shared_task(bind=True, max_retries=3, default_retry_delay=300)
+def distribute_weekly_roi_task(self):
+    """
+    Celery beat task: distribute ROI for all ACTIVE investments using daywise calculation.
+    Scheduled every Saturday (configured in CELERY_BEAT_SCHEDULE).
+
+    Processes real accounts first, then isolated demo accounts in a separate pass
+    (demo accounts never credit CompanyWallet or send SMTP emails).
+    """
+    logger.info(f"[ROI Engine] Starting weekly ROI distribution (daywise) at {timezone.now()}")
+
+    total, completed, errors = _run_roi_batch(is_demo=False)
+    demo_total, demo_completed, demo_errors = _run_roi_batch(is_demo=True)
 
     logger.info(
         f"[ROI Engine] Weekly ROI complete. "
-        f"Processed: {total}, Completed: {completed}, Errors: {errors}"
+        f"Real: processed={total}, completed={completed}, errors={errors} | "
+        f"Demo: processed={demo_total}, completed={demo_completed}, errors={demo_errors}"
     )
     return {
         'processed': total,
         'completed': completed,
         'errors': errors,
+        'demo_processed': demo_total,
+        'demo_completed': demo_completed,
+        'demo_errors': demo_errors,
         'timestamp': timezone.now().isoformat(),
     }

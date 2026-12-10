@@ -178,6 +178,7 @@ def credit_oldest_active_plan(
     category: str,
     description: str = '',
     reference_id: str = '',
+    as_of_date: date | None = None,
 ) -> Decimal:
     """
     Credit `amount` toward the OLDEST active investment plan of `user` AND to their wallet balance.
@@ -214,7 +215,7 @@ def credit_oldest_active_plan(
             completed = inv.total_credited >= inv.max_return
             if completed:
                 inv.status = Investment.Status.COMPLETED
-                inv.end_date = timezone.now().date()
+                inv.end_date = as_of_date or timezone.now().date()
                 
             inv.save(update_fields=['total_credited', 'status', 'end_date', 'updated_at'])
             
@@ -327,7 +328,7 @@ def distribute_direct_income(investment: Investment) -> list:
         current_user = sponsor
 
     company_remainder = overhead_pool - total_distributed
-    if company_remainder > Decimal('0.00'):
+    if company_remainder > Decimal('0.00') and not getattr(investment.user, 'is_demo', False):
         from apps.wallet.services import credit_company_wallet
         from apps.wallet.models import CompanyWalletTransaction
         user_account_info = f"{investment.user.email} (Account ID: #{str(investment.user.id)[:8]})"
@@ -353,7 +354,11 @@ def _get_profit_days(start_date: date, end_date: date) -> int:
 
 
 @transaction.atomic
-def distribute_roi_for_investment(investment: Investment, mode: str = 'by_day') -> Decimal:
+def distribute_roi_for_investment(
+    investment: Investment,
+    mode: str = 'by_day',
+    as_of_date: date | None = None,
+) -> Decimal:
     """
     Calculate and credit ROI for a single ACTIVE investment.
 
@@ -378,8 +383,9 @@ def distribute_roi_for_investment(investment: Investment, mode: str = 'by_day') 
     if investment.status != Investment.Status.ACTIVE:
         return Decimal('0.00')
 
+    current_date = as_of_date or timezone.now().date()
+
     if mode == 'by_day':
-        current_date = timezone.now().date()
         if investment.last_roi_date:
             calc_start = investment.last_roi_date + timedelta(days=1)
         elif investment.start_date:
@@ -425,21 +431,25 @@ def distribute_roi_for_investment(investment: Investment, mode: str = 'by_day') 
 
     # Update investment progress
     investment.total_credited += roi_amount
-    investment.last_roi_date = timezone.now().date()
+    investment.last_roi_date = current_date
 
     if investment.total_credited >= investment.max_return:
         investment.status = Investment.Status.COMPLETED
-        investment.end_date = timezone.now().date()
+        investment.end_date = current_date
 
     investment.save(update_fields=['total_credited', 'last_roi_date', 'status', 'end_date', 'updated_at'])
 
     # Distribute ROI-level commissions to upline's oldest active plans
-    _distribute_roi_commissions(investment, roi_amount)
+    _distribute_roi_commissions(investment, roi_amount, as_of_date=current_date)
 
     return roi_amount
 
 
-def _distribute_roi_commissions(investment: Investment, roi_amount: Decimal) -> None:
+def _distribute_roi_commissions(
+    investment: Investment,
+    roi_amount: Decimal,
+    as_of_date: date | None = None,
+) -> None:
     """
     Distribute ROI income commissions up the sponsor chain (5 levels, 18.75%).
 
@@ -479,6 +489,7 @@ def _distribute_roi_commissions(investment: Investment, roi_amount: Decimal) -> 
             category=WalletTransaction.Category.REFERRAL_INCOME,
             description=f'Level-{level} ROI commission from {investment.user.email}',
             reference_id=str(investment.id),
+            as_of_date=as_of_date,
         )
 
         if credited_amount > Decimal('0.00'):
@@ -495,7 +506,7 @@ def _distribute_roi_commissions(investment: Investment, roi_amount: Decimal) -> 
         current_user = sponsor
 
     company_remainder = total_potential_commission - total_distributed
-    if company_remainder > Decimal('0.00'):
+    if company_remainder > Decimal('0.00') and not getattr(investment.user, 'is_demo', False):
         from apps.wallet.services import credit_company_wallet
         from apps.wallet.models import CompanyWalletTransaction
         user_account_info = f"{investment.user.email} (Account ID: #{str(investment.user.id)[:8]})"

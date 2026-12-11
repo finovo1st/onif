@@ -16,6 +16,7 @@ from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from apps.core.models import PlatformSettings
 from apps.investments.models import Investment, NetworkChoices, Plan
 from apps.investments.services import (
     activate_investment,
@@ -158,7 +159,13 @@ class Command(BaseCommand):
         parser.add_argument(
             '--with-withdrawals',
             action='store_true',
-            help='Seed 1-2 historical approved withdrawals from earned demo balance.',
+            help='Seed 1 historical approved withdrawal from earned demo balance (shorthand for --withdrawals 1).',
+        )
+        parser.add_argument(
+            '--withdrawals',
+            type=int,
+            default=None,
+            help='Exact number of historical approved withdrawals to seed from earned balance (e.g. --withdrawals 3).',
         )
         parser.add_argument(
             '--reset',
@@ -270,6 +277,15 @@ class Command(BaseCommand):
 
         if start_date > today:
             raise CommandError('--start-date cannot be in the future.')
+
+        if options['withdrawals'] is not None:
+            if options['withdrawals'] < 0:
+                raise CommandError('--withdrawals must be 0 or greater.')
+            num_withdrawals = options['withdrawals']
+        elif options['with_withdrawals']:
+            num_withdrawals = 1
+        else:
+            num_withdrawals = 0
 
         existing = User.objects.filter(email__iexact=email).first()
         if existing:
@@ -446,39 +462,81 @@ class Command(BaseCommand):
 
             current_day += timedelta(days=1)
 
-        # 3. Optional historical approved withdrawal(s) on the root demo user
-        if options['with_withdrawals']:
+        # 3. Optional historical approved withdrawals on the root demo user
+        withdrawals_created = 0
+        if num_withdrawals > 0:
             root_wallet = Wallet.objects.get(user=root_user)
-            if root_wallet.balance >= Decimal('25.00'):
-                w_amt = min(Decimal('50.00'), (root_wallet.balance / Decimal('2')).quantize(Decimal('1.00')))
-                if w_amt >= Decimal('15.00'):
-                    w_day = start_date + timedelta(days=max(7, ((today - start_date).days * 2) // 3))
-                    w_day = min(today, w_day)
-                    w_dt = _aware_dt(w_day, 15, 0)
-                    before = self._snapshot_ids(demo_user_ids)
-                    payout_addr = f"0x{uuid.uuid4().hex}{uuid.uuid4().hex[:8]}"
-                    debit_wallet(
-                        user=root_user,
-                        amount=w_amt,
-                        category=WalletTransaction.Category.WITHDRAWAL,
-                        description=f"PROFIT withdrawal to {payout_addr[:12]}...",
-                        reference_id=str(uuid.uuid4()),
+            try:
+                fee_val = Decimal(PlatformSettings.get('PROFIT_WITHDRAWAL_FEE', '1.00'))
+            except Exception:
+                fee_val = Decimal('1.00')
+            try:
+                min_wdr = Decimal(PlatformSettings.get('MIN_PROFIT_WITHDRAWAL', '10.00'))
+            except Exception:
+                min_wdr = Decimal('10.00')
+
+            min_valid = max(min_wdr, fee_val + Decimal('1.00'))
+            # Keep ~30% of earned balance in wallet when possible, but allow withdrawing more if needed to hit count
+            available = root_wallet.balance
+            target_total = (available * Decimal('0.70')).quantize(Decimal('0.01'))
+            if target_total < min_valid * num_withdrawals and available >= min_valid * num_withdrawals:
+                target_total = available
+
+            span_days = max(1, (today - start_date).days)
+            first_wdr_day = min(span_days, max(1, span_days // 4))
+
+            for idx in range(num_withdrawals):
+                root_wallet.refresh_from_db()
+                remaining_slots = num_withdrawals - idx
+                if root_wallet.balance < min_valid:
+                    break
+
+                # Allocate evenly from remaining target budget, bounded by [min_valid, root_wallet.balance]
+                spent_so_far = available - root_wallet.balance
+                remaining_budget = max(min_valid, target_total - spent_so_far)
+                chunk = (remaining_budget / Decimal(remaining_slots)).quantize(Decimal('1.00'))
+                w_amt = max(min_valid, min(chunk, root_wallet.balance))
+                if w_amt < min_valid or w_amt > root_wallet.balance:
+                    break
+
+                progress = (idx + 1) / (num_withdrawals + 1)
+                w_offset = first_wdr_day + int((span_days - first_wdr_day) * progress)
+                w_day = min(today, start_date + timedelta(days=w_offset))
+                w_dt = _aware_dt(w_day, 15, (idx * 7) % 60)
+
+                before = self._snapshot_ids(demo_user_ids)
+                payout_addr = f"0x{uuid.uuid4().hex}{uuid.uuid4().hex[:8]}"
+                debit_wallet(
+                    user=root_user,
+                    amount=w_amt,
+                    category=WalletTransaction.Category.WITHDRAWAL,
+                    description=f"PROFIT withdrawal to {payout_addr[:12]}...",
+                    reference_id=str(uuid.uuid4()),
+                )
+                w = Withdrawal.objects.create(
+                    user=root_user,
+                    amount=w_amt,
+                    fee=fee_val,
+                    capital_charge=Decimal('0.00'),
+                    net_amount=w_amt - fee_val,
+                    withdrawal_type=Withdrawal.WithdrawalType.PROFIT,
+                    network=NetworkChoices.BEP20,
+                    wallet_address=payout_addr,
+                    status=Withdrawal.Status.APPROVED,
+                    reviewed_at=w_dt,
+                    txn_hash=f"0x{uuid.uuid4().hex}{uuid.uuid4().hex[:32]}",
+                )
+                Withdrawal.objects.filter(pk=w.pk).update(created_at=w_dt)
+                self._backdate_new_records(demo_user_ids, before, w_dt)
+                withdrawals_created += 1
+
+            if withdrawals_created < num_withdrawals:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"Created {withdrawals_created} of {num_withdrawals} requested withdrawals "
+                        f"(insufficient remaining balance above minimum ${min_valid})."
                     )
-                    w = Withdrawal.objects.create(
-                        user=root_user,
-                        amount=w_amt,
-                        fee=Decimal('1.00'),
-                        capital_charge=Decimal('0.00'),
-                        net_amount=w_amt - Decimal('1.00'),
-                        withdrawal_type=Withdrawal.WithdrawalType.PROFIT,
-                        network=NetworkChoices.BEP20,
-                        wallet_address=payout_addr,
-                        status=Withdrawal.Status.APPROVED,
-                        reviewed_at=w_dt,
-                        txn_hash=f"0x{uuid.uuid4().hex}{uuid.uuid4().hex[:32]}",
-                    )
-                    Withdrawal.objects.filter(pk=w.pk).update(created_at=w_dt)
-                    self._backdate_new_records(demo_user_ids, before, w_dt)
+                )
 
         root_user.refresh_from_db()
         root_wallet = Wallet.objects.get(user=root_user)
@@ -491,6 +549,7 @@ class Command(BaseCommand):
         self.stdout.write(f"  Plan:             {root_plan.name} (${root_plan.cost})")
         self.stdout.write(f"  Demo Tree Size:   {len(demo_users)} users (all is_demo=True)")
         self.stdout.write(f"  ROI Payouts Run:  {roi_cycles_run} Saturday distributions")
+        self.stdout.write(f"  Withdrawals:      {withdrawals_created}")
         self.stdout.write(f"  Wallet Balance:   ${root_wallet.balance:.2f}")
         self.stdout.write(f"  Total ROI:        ${root_wallet.total_roi_earned:.2f}")
         self.stdout.write(f"  Direct Income:    ${root_wallet.total_direct_income:.2f}")

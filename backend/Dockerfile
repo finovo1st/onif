@@ -30,8 +30,8 @@ COPY . /app/
 # Create directories that Django needs at runtime
 RUN mkdir -p /app/static /app/media /app/logs
 
-# Make entrypoint executable
-RUN chmod +x /app/entrypoint.sh
+# Normalize line endings and make entrypoint executable
+RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh
 
 # Expose the application port
 EXPOSE 8000

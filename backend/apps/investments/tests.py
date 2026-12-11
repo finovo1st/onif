@@ -805,6 +805,28 @@ class DemoAccountIsolationTests(TestCase):
         self.assertEqual(tkt_res.status_code, 200)
         self.assertEqual(tkt_res.data['count'], 0)
 
+    def test_create_demo_account_exact_withdrawals_count(self):
+        from datetime import timedelta
+        from django.core.management import call_command
+        from apps.transactions.models import Withdrawal
+
+        start_d = (timezone.now().date() - timedelta(days=45)).isoformat()
+        call_command(
+            'create_demo_account',
+            '--email', 'priya.nair@test.com',
+            '--start-date', start_d,
+            '--plan', 'Starter Package',
+            '--with-referrals',
+            '--directs', '4',
+            '--withdrawals', '3',
+        )
+
+        demo_user = User.objects.get(email='priya.nair@test.com')
+        self.assertEqual(Withdrawal.objects.filter(user=demo_user).count(), 3)
+        demo_user.wallet.refresh_from_db()
+        self.assertGreater(demo_user.wallet.total_withdrawn, Decimal('0.00'))
+        self.assertGreaterEqual(demo_user.wallet.balance, Decimal('0.00'))
+
 
 
 

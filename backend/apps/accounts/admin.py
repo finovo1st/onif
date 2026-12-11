@@ -1,7 +1,8 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
 from django.utils.translation import gettext_lazy as _
 from .models import User
+from .services import purge_demo_users
 
 @admin.register(User)
 class CustomUserAdmin(UserAdmin):
@@ -23,7 +24,7 @@ class CustomUserAdmin(UserAdmin):
         (_('Important dates'), {'fields': ('last_login', 'date_joined', 'created_at', 'updated_at')}),
     )
     
-    actions = ['approve_kyc', 'reject_kyc']
+    actions = ['approve_kyc', 'reject_kyc', 'purge_selected_demo_users']
     
     @admin.action(description='Approve KYC for selected users')
     def approve_kyc(self, request, queryset):
@@ -32,3 +33,16 @@ class CustomUserAdmin(UserAdmin):
     @admin.action(description='Reject KYC for selected users')
     def reject_kyc(self, request, queryset):
         queryset.update(kyc_status=User.KYCStatus.REJECTED)
+
+    @admin.action(description='Delete selected DEMO users and all related data')
+    def purge_selected_demo_users(self, request, queryset):
+        try:
+            deleted_count = purge_demo_users(queryset)
+        except ValueError as exc:
+            self.message_user(request, str(exc), level=messages.ERROR)
+            return
+        self.message_user(
+            request,
+            f'Deleted {deleted_count} demo user(s) and all related investments, wallets, commissions, and transactions.',
+            level=messages.SUCCESS,
+        )

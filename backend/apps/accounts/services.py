@@ -120,3 +120,67 @@ def verify_withdrawal_otp(user: User, otp: str) -> bool:
     user.withdrawal_otp_expiry = None
     return True
 
+
+def collect_demo_tree_ids(root_users) -> list:
+    """
+    Collect IDs of `root_users` and all descendant users in their referral subtrees.
+    Raises ValueError if any selected user or descendant is not marked `is_demo=True`.
+    """
+    ids = []
+    queue = list(root_users)
+    seen = set()
+    while queue:
+        current = queue.pop(0)
+        if current.id in seen:
+            continue
+        if not current.is_demo:
+            raise ValueError(
+                f"Refused: '{current.email}' is a real user (is_demo=False). Only demo users can be purged."
+            )
+        seen.add(current.id)
+        ids.append(current.id)
+        queue.extend(User.objects.filter(parent=current))
+    return ids
+
+
+def purge_demo_users(root_users) -> int:
+    """
+    Atomically delete `root_users` (must all be `is_demo=True`), their demo
+    referral subtrees, and all related PROTECT-guarded records.
+    Returns the number of deleted User accounts.
+    """
+    from django.db import transaction
+    from django.db.models import Q
+    from apps.investments.models import Investment
+    from apps.notifications.models import Notification
+    from apps.referrals.models import ReferralCommission, ReferralRelationship
+    from apps.support.models import Ticket, TicketReply
+    from apps.transactions.models import Deposit, Withdrawal
+    from apps.wallet.models import Wallet, WalletTransaction
+
+    demo_ids = collect_demo_tree_ids(root_users)
+    if not demo_ids:
+        return 0
+
+    with transaction.atomic():
+        ReferralRelationship.objects.filter(
+            Q(user_id__in=demo_ids) | Q(sponsor_id__in=demo_ids)
+        ).delete()
+        ReferralCommission.objects.filter(
+            Q(user_id__in=demo_ids) | Q(from_user_id__in=demo_ids)
+        ).delete()
+        Notification.objects.filter(user_id__in=demo_ids).delete()
+        Withdrawal.objects.filter(user_id__in=demo_ids).delete()
+        Deposit.objects.filter(user_id__in=demo_ids).delete()
+        TicketReply.objects.filter(
+            Q(user_id__in=demo_ids) | Q(ticket__user_id__in=demo_ids)
+        ).delete()
+        Ticket.objects.filter(user_id__in=demo_ids).delete()
+        Investment.objects.filter(user_id__in=demo_ids).delete()
+        WalletTransaction.objects.filter(wallet__user_id__in=demo_ids).delete()
+        Wallet.objects.filter(user_id__in=demo_ids).delete()
+        User.objects.filter(id__in=demo_ids, is_demo=True).update(parent=None)
+        User.objects.filter(id__in=demo_ids, is_demo=True).delete()
+
+    return len(demo_ids)
+

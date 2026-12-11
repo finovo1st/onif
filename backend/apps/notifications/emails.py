@@ -472,9 +472,11 @@ def notify_ticket_reply(ticket, reply):
     details = [
         {'label': 'Ticket ID', 'value': f"#{str(ticket.id)[:8]}"},
         {'label': 'Subject', 'value': ticket.subject},
-        {'label': 'Category', 'value': ticket.get_category_display() if hasattr(ticket, 'get_category_display') else ticket.category},
-        {'label': 'Status', 'value': ticket.status},
+        {'label': 'Status', 'value': ticket.get_status_display() if hasattr(ticket, 'get_status_display') else ticket.status},
     ]
+    if getattr(ticket, 'category', None):
+        cat_val = ticket.get_category_display() if hasattr(ticket, 'get_category_display') else ticket.category
+        details.insert(2, {'label': 'Category', 'value': cat_val})
 
     send_notification_email(
         user=user,

@@ -827,6 +827,46 @@ class DemoAccountIsolationTests(TestCase):
         self.assertGreater(demo_user.wallet.total_withdrawn, Decimal('0.00'))
         self.assertGreaterEqual(demo_user.wallet.balance, Decimal('0.00'))
 
+    def test_django_admin_action_purges_demo_tree_and_protects_real_users(self):
+        from datetime import timedelta
+        from django.contrib.admin.sites import AdminSite
+        from django.contrib.messages.storage.fallback import FallbackStorage
+        from django.core.management import call_command
+        from django.test import RequestFactory
+        from apps.accounts.admin import CustomUserAdmin
+
+        real_user = make_user('keep_real@test.com', 'keep_real')
+        start_d = (timezone.now().date() - timedelta(days=30)).isoformat()
+        call_command(
+            'create_demo_account',
+            '--email', 'rohan.verma@test.com',
+            '--start-date', start_d,
+            '--plan', 'Starter Package',
+            '--with-referrals',
+            '--directs', '3',
+            '--withdrawals', '1',
+        )
+
+        admin_site = AdminSite()
+        user_admin = CustomUserAdmin(User, admin_site)
+        factory = RequestFactory()
+        req = factory.post('/admin/accounts/user/')
+        req.user = real_user
+        setattr(req, 'session', 'session')
+        setattr(req, '_messages', FallbackStorage(req))
+
+        # 1. Selecting a real user must be refused without deleting anything
+        user_admin.purge_selected_demo_users(req, User.objects.filter(pk=real_user.pk))
+        self.assertTrue(User.objects.filter(pk=real_user.pk).exists())
+        self.assertEqual(User.objects.filter(is_demo=True).count(), 8)
+
+        # 2. Selecting only the root demo user purges the whole demo tree & related rows
+        demo_root = User.objects.get(email='rohan.verma@test.com')
+        user_admin.purge_selected_demo_users(req, User.objects.filter(pk=demo_root.pk))
+        self.assertEqual(User.objects.filter(is_demo=True).count(), 0)
+        self.assertEqual(Investment.objects.filter(user__is_demo=True).count(), 0)
+        self.assertTrue(User.objects.filter(pk=real_user.pk).exists())
+
 
 
 

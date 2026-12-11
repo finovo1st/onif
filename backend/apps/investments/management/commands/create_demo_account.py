@@ -13,9 +13,10 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import F
 from django.utils import timezone
 
+from apps.accounts.services import purge_demo_users
 from apps.core.models import PlatformSettings
 from apps.investments.models import Investment, NetworkChoices, Plan
 from apps.investments.services import (
@@ -26,8 +27,7 @@ from apps.investments.services import (
 )
 from apps.notifications.models import Notification
 from apps.referrals.models import ReferralCommission
-from apps.support.models import Ticket, TicketReply
-from apps.transactions.models import Deposit, Withdrawal
+from apps.transactions.models import Withdrawal
 from apps.wallet.models import Wallet, WalletTransaction
 from apps.wallet.services import debit_wallet
 
@@ -81,46 +81,6 @@ def _unique_email(first_name: str, last_name: str, index: int) -> str:
         candidate = f"{fn}.{ln}{num}@{domain}"
         if not User.objects.filter(email__iexact=candidate).exists():
             return candidate
-
-
-def _collect_demo_tree_ids(root_user: User) -> list:
-    """Collect root_user and all descendant demo user IDs (strictly is_demo=True)."""
-    ids = []
-    queue = [root_user]
-    seen = set()
-    while queue:
-        current = queue.pop(0)
-        if current.id in seen:
-            continue
-        if not current.is_demo:
-            raise CommandError(
-                f"Refusing to reset non-demo user '{current.email}' in referral subtree."
-            )
-        seen.add(current.id)
-        ids.append(current.id)
-        queue.extend(User.objects.filter(parent=current))
-    return ids
-
-
-def _purge_demo_tree(root_user: User) -> int:
-    """Delete an existing demo tree in safe foreign-key order."""
-    demo_ids = _collect_demo_tree_ids(root_user)
-    ReferralCommission.objects.filter(
-        Q(user_id__in=demo_ids) | Q(from_user_id__in=demo_ids)
-    ).delete()
-    Notification.objects.filter(user_id__in=demo_ids).delete()
-    Withdrawal.objects.filter(user_id__in=demo_ids).delete()
-    Deposit.objects.filter(user_id__in=demo_ids).delete()
-    TicketReply.objects.filter(
-        Q(user_id__in=demo_ids) | Q(ticket__user_id__in=demo_ids)
-    ).delete()
-    Ticket.objects.filter(user_id__in=demo_ids).delete()
-    Investment.objects.filter(user_id__in=demo_ids).delete()
-    WalletTransaction.objects.filter(wallet__user_id__in=demo_ids).delete()
-    Wallet.objects.filter(user_id__in=demo_ids).delete()
-    User.objects.filter(id__in=demo_ids, is_demo=True).update(parent=None)
-    deleted, _ = User.objects.filter(id__in=demo_ids, is_demo=True).delete()
-    return deleted
 
 
 class Command(BaseCommand):
@@ -297,7 +257,10 @@ class Command(BaseCommand):
                 raise CommandError(
                     f"Demo account '{existing.email}' already exists. Pass --reset to recreate it."
                 )
-            purged = _purge_demo_tree(existing)
+            try:
+                purged = purge_demo_users([existing])
+            except ValueError as exc:
+                raise CommandError(str(exc)) from exc
             self.stdout.write(self.style.WARNING(f"Purged existing demo tree ({purged} users removed)."))
 
         root_plan = self._resolve_plan(options['plan'])

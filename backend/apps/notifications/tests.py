@@ -172,18 +172,30 @@ class NotificationEmailEngineTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn('Wallet Balance Credited', mail.outbox[0].subject)
 
-        # 4. Referral Bonus
+        # 4. Referral Bonus (in-app only, no email)
         sponsor = User.objects.create_user(email='sponsor@example.com', username='sponsor')
         mail.outbox.clear()
         notify_referral_bonus(sponsor, self.user, Decimal('10.00'), level=1)
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertIn('Referral Bonus Received', mail.outbox[0].subject)
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertTrue(
+            Notification.objects.filter(
+                user=sponsor,
+                notification_type=Notification.NotificationType.REFERRAL,
+                title='Referral Commission Processed',
+            ).exists()
+        )
 
-        # 5. Weekly ROI
+        # 5. Weekly ROI (in-app only, no email)
         mail.outbox.clear()
         notify_weekly_roi(self.user, Decimal('24.00'), 'Gold Starter')
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertIn('Weekly ROI Payout', mail.outbox[0].subject)
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertTrue(
+            Notification.objects.filter(
+                user=self.user,
+                notification_type=Notification.NotificationType.INVESTMENT,
+                title='Weekly ROI Credited to Wallet',
+            ).exists()
+        )
 
     def test_registration_and_forgot_password_otp_emails(self):
         from apps.accounts.services import send_otp_email

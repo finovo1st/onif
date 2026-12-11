@@ -40,19 +40,90 @@ let state = {
   },
 };
 
-// Handle URL Routing and Referral Codes
-function handleRouting() {
+function resetFormElement(formOrId) {
+  const form = typeof formOrId === 'string' ? document.getElementById(formOrId) : formOrId;
+  if (!form || typeof form.reset !== 'function') return;
+  form.reset();
+
+  form.querySelectorAll('input, textarea, select').forEach((el) => {
+    const type = (el.type || '').toLowerCase();
+    if (type === 'hidden') return;
+    if (type === 'checkbox' || type === 'radio') {
+      el.checked = el.hasAttribute('checked');
+    } else if (el.tagName === 'SELECT') {
+      el.selectedIndex = 0;
+    } else if (type === 'file') {
+      el.value = '';
+    } else if (!el.readOnly) {
+      el.value = '';
+    }
+  });
+}
+
+function resetAuthForms() {
+  ['form-login', 'form-register', 'form-forgot-password', 'form-reset-password'].forEach(resetFormElement);
+
+  const otpChangeInput = document.getElementById('otp-new-email-input');
+  if (otpChangeInput) otpChangeInput.value = '';
+  const resetEmail = document.getElementById('reset-email');
+  if (resetEmail) resetEmail.value = '';
+
+  ['otp-d1', 'otp-d2', 'otp-d3', 'otp-d4', 'otp-d5', 'otp-d6'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) { el.value = ''; el.className = 'otp-digit'; }
+  });
+
+  ['login-password', 'reset-new-password'].forEach((id) => {
+    const pw = document.getElementById(id);
+    if (pw) {
+      pw.type = 'password';
+      const toggleBtn = pw.parentElement?.querySelector('.toggle-pw');
+      if (toggleBtn) toggleBtn.innerText = 'SHOW';
+    }
+  });
+}
+
+function resetKYCForm() {
+  resetFormElement('form-kyc-submit');
+  const frontDisp = document.getElementById('kyc-file-name-display-front');
+  if (frontDisp) frontDisp.innerText = 'Click to upload front';
+  const backDisp = document.getElementById('kyc-file-name-display-back');
+  if (backDisp) backDisp.innerText = 'Click to upload back';
+  if (typeof handleKYCDocTypeChange === 'function') handleKYCDocTypeChange();
+}
+
+function resetAllTransientForms() {
+  resetAuthForms();
+  [
+    'form-support-ticket',
+    'form-profile-password',
+    'form-withdraw',
+    'invest-form',
+    'thread-reply-form',
+  ].forEach(resetFormElement);
+  resetKYCForm();
+  ['prof-curr-pass', 'prof-new-pass', 'prof-confirm-pass', 'prof-current-password'].forEach((id) => {
+    const pw = document.getElementById(id);
+    if (pw) {
+      pw.value = '';
+      pw.type = 'password';
+    }
+  });
+}
+
+function getUrlReferralCode() {
   const urlParams = new URLSearchParams(window.location.search);
   let refCode = urlParams.get('ref');
   if (!refCode && window.location.hash.includes('ref=')) {
     const hashParams = new URLSearchParams(window.location.hash.split('?')[1] || window.location.hash.replace('#', ''));
     refCode = hashParams.get('ref');
   }
+  return refCode ? refCode.trim() : '';
+}
 
-  if (refCode) {
-    const regRef = document.getElementById('reg-refcode');
-    if (regRef) regRef.value = refCode;
-  }
+// Handle URL Routing and Referral Codes
+function handleRouting() {
+  const refCode = getUrlReferralCode();
 
   if (window.location.hash.includes('register') || refCode) {
     switchAuthTab('register');
@@ -68,8 +139,17 @@ function handleRouting() {
 // Listen for hash changes so the view updates without a hard refresh
 window.addEventListener('hashchange', handleRouting);
 
+// Clear cached form inputs when browser restores page from bfcache
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    resetAllTransientForms();
+    handleRouting();
+  }
+});
+
 // Initialize Application on Page Load
 document.addEventListener('DOMContentLoaded', () => {
+  resetAllTransientForms();
   handleRouting();
 
   if (!state.token) {
@@ -164,6 +244,7 @@ function updateConnectionBadge(isConnected) {
 
 // Show/Hide Auth Screen
 function showAuthOverlay() {
+  resetAuthForms();
   document.documentElement.classList.remove('app-loading', 'app-ready');
   document.documentElement.classList.add('auth-pending');
 
@@ -1318,6 +1399,7 @@ async function loadSupportTicketsData(overrideUrl = null) {
 
 // Support Ticket Thread Modal Functions
 async function openTicketThreadModal(ticketId) {
+  resetFormElement('thread-reply-form');
   openModal('modal-ticket-thread');
   document.getElementById('thread-ticket-id').value = ticketId;
   const listContainer = document.getElementById('thread-messages-list');
@@ -1473,10 +1555,19 @@ function switchNav(viewName) {
     if (banner) banner.style.display = 'none';
   }
 
+  if (viewName === 'support') {
+    resetFormElement('form-support-ticket');
+  }
   if (viewName === 'kyc') {
+    resetKYCForm();
     renderKYCView();
   }
   if (viewName === 'profile') {
+    resetFormElement('form-profile-password');
+    ['prof-curr-pass', 'prof-new-pass', 'prof-confirm-pass'].forEach((id) => {
+      const pw = document.getElementById(id);
+      if (pw) pw.type = 'password';
+    });
     renderProfileView();
   }
 
@@ -1495,6 +1586,13 @@ function switchNav(viewName) {
 
 // Auth Handlers
 function switchAuthTab(tab) {
+  resetAuthForms();
+  if (tab === 'register') {
+    const refCode = getUrlReferralCode();
+    const regRef = document.getElementById('reg-refcode');
+    if (regRef && refCode) regRef.value = refCode;
+  }
+
   document.getElementById('form-login').style.display = tab === 'login' ? 'block' : 'none';
   document.getElementById('form-register').style.display = tab === 'register' ? 'block' : 'none';
   document.getElementById('form-verify-otp').style.display = 'none';
@@ -2015,11 +2113,11 @@ async function handleForgotPassword(e) {
   try {
     const res = await apiCall('/auth/forgot-password/', 'POST', { email });
     _forgotAccount = email;
-    const resetEmailInput = document.getElementById('reset-email');
-    if (resetEmailInput) resetEmailInput.value = email;
 
     showToast(res.detail || 'Reset code sent! Please check your email.');
     switchAuthTab('reset');
+    const resetEmailInput = document.getElementById('reset-email');
+    if (resetEmailInput) resetEmailInput.value = email;
     startResetCountdown(60);
     setTimeout(() => document.getElementById('reset-otp')?.focus(), 100);
   } catch (err) {
@@ -2136,8 +2234,10 @@ function handleLogout() {
     plans: [],
   };
 
-  // Close any open modals
-  document.querySelectorAll('.modal.show').forEach(m => m.classList.remove('show'));
+  // Close any open modals & clear all forms
+  document.querySelectorAll('.modal-backdrop.show').forEach(m => m.classList.remove('show'));
+  document.body.classList.remove('modal-open');
+  resetAllTransientForms();
 
   // Reset top navigation and action bars
   const topNavUser = document.getElementById('top-nav-user');
@@ -2316,6 +2416,7 @@ async function refreshWithdrawalModalLiveState() {
 // Modal Toggle Handlers
 function openModal(modalId) {
   if (modalId === 'modal-withdraw') {
+    resetFormElement('form-withdraw');
     syncWithdrawalModalState();
     refreshWithdrawalModalLiveState();
   }
@@ -2366,6 +2467,8 @@ function openInvestModal(planId, planName, cost = 120, tradingCapital = 120, max
     switchNav('kyc');
     return;
   }
+
+  resetFormElement('invest-form');
 
   const foundPlan = (state.plans || []).find(p => p.id === planId);
   const costVal = cost || (foundPlan ? (foundPlan.cost || foundPlan.minimum_amount) : 120);
@@ -4100,6 +4203,8 @@ async function openManageUserModal(userId) {
     document.getElementById('adm-usr-active').checked = u.is_active !== false;
     document.getElementById('adm-usr-bypass').checked = !!u.bypass_plan_and_level_requirements;
     document.getElementById('adm-usr-curr-balance').innerText = `$${Number(u.wallet_balance || 0).toFixed(2)}`;
+    const adjAction = document.getElementById('adm-adj-action');
+    if (adjAction) adjAction.value = 'CREDIT';
     document.getElementById('adm-adj-amount').value = '';
     document.getElementById('adm-adj-reason').value = '';
 
@@ -4835,17 +4940,6 @@ function renderKYCView() {
         rejAlert.style.display = 'none';
       }
     }
-
-    // Prefill form
-    const fn = document.getElementById('kyc-first-name');
-    const ln = document.getElementById('kyc-last-name');
-    const ctry = document.getElementById('kyc-country');
-    const dob = document.getElementById('kyc-dob');
-
-    if (fn && !fn.value) fn.value = state.user.first_name || '';
-    if (ln && !ln.value) ln.value = state.user.last_name || '';
-    if (ctry && !ctry.value) ctry.value = state.user.country || '';
-    if (dob && !dob.value && state.user.date_of_birth) dob.value = state.user.date_of_birth;
   }
 }
 

@@ -542,4 +542,5 @@ def notify_weekly_roi(user, amount: Decimal, plan_name: str):
         badge_type='green',
         details=details,
         reference_id=str(user.id),
+        send_email=False,
     )

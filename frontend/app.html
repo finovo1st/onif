@@ -131,7 +131,7 @@
           </div>
 
           <!-- Login Form -->
-          <form id="form-login" onsubmit="handleLogin(event)">
+          <form id="form-login" onsubmit="handleLogin(event)" autocomplete="off">
             <div id="login-error-msg"
               style="display: none; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); color: #f87171; padding: 10px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; align-items: center; gap: 8px;">
               <span>⚠️</span> <span id="login-error-text">Wrong credentials. Please check your username/email and
@@ -141,7 +141,7 @@
             <div class="field">
               <label>Email or Username</label>
               <div class="input-row">
-                <input type="text" id="login-email" placeholder="you@example.com or johndoe" oninput="clearLoginError()"
+                <input type="text" id="login-email" placeholder="you@example.com or username" oninput="clearLoginError()"
                   required>
               </div>
             </div>
@@ -172,7 +172,7 @@
           </form>
 
           <!-- Register Form -->
-          <form id="form-register" onsubmit="handleRegister(event)" style="display: none;">
+          <form id="form-register" onsubmit="handleRegister(event)" style="display: none;" autocomplete="off">
             <div class="field">
               <label>Full Name</label>
               <div class="input-row" style="display: flex; gap: 10px;">
@@ -184,7 +184,7 @@
             <div class="field">
               <label>Username</label>
               <div class="input-row">
-                <input type="text" id="reg-username" placeholder="johndoe" required>
+                <input type="text" id="reg-username" placeholder="Your username" required>
               </div>
             </div>
 
@@ -310,11 +310,11 @@
           </div>
 
           <!-- Forgot Password Form -->
-          <form id="form-forgot-password" onsubmit="handleForgotPassword(event)" style="display: none;">
+          <form id="form-forgot-password" onsubmit="handleForgotPassword(event)" style="display: none;" autocomplete="off">
             <div class="field">
               <label>Email Address or Username</label>
               <div class="input-row">
-                <input type="text" id="forgot-email" placeholder="you@example.com or johndoe" required>
+                <input type="text" id="forgot-email" placeholder="you@example.com or username" required>
               </div>
             </div>
 
@@ -330,7 +330,7 @@
           </form>
 
           <!-- Reset Password Form -->
-          <form id="form-reset-password" onsubmit="handleResetPassword(event)" style="display: none;">
+          <form id="form-reset-password" onsubmit="handleResetPassword(event)" style="display: none;" autocomplete="off">
             <div class="field">
               <label>Account (Email or Username)</label>
               <div class="input-row">
@@ -1138,7 +1138,7 @@
                 <h2 class="section-title">Create Support Ticket</h2>
               </div>
             </div>
-            <form id="form-support-ticket" onsubmit="handleCreateTicket(event)">
+            <form id="form-support-ticket" onsubmit="handleCreateTicket(event)" autocomplete="off">
               <div class="form-group">
                 <label class="form-label">Subject</label>
                 <input type="text" id="ticket-subject" class="form-control" placeholder="How can we help you?" required>
@@ -1366,7 +1366,7 @@
                 </div>
               </div>
 
-              <form id="form-kyc-submit" onsubmit="handleKYCSubmit(event)">
+              <form id="form-kyc-submit" onsubmit="handleKYCSubmit(event)" autocomplete="off">
                 <div class="form-group">
                   <label class="form-label">Document Type <span style="color: var(--accent-danger);">*</span></label>
                   <select id="kyc-doc-type" class="form-control" required onchange="handleKYCDocTypeChange()">
@@ -1683,7 +1683,7 @@
                     style="color: var(--gold);">*</span></label>
                 <div style="position: relative;">
                   <input type="password" id="prof-current-password" class="form-control" required
-                    placeholder="Enter current password to authorize changes" autocomplete="current-password">
+                    placeholder="Enter current password to authorize changes" autocomplete="new-password">
                   <button type="button" class="btn-toggle-eye" onclick="togglePassField('prof-current-password', this)"
                     title="Show / Hide Password">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1723,13 +1723,13 @@
                 Ensure your account is protected with a secure password containing at least 8 characters.
               </p>
 
-              <form id="form-profile-password" onsubmit="handlePasswordChange(event)">
+              <form id="form-profile-password" onsubmit="handlePasswordChange(event)" autocomplete="off">
                 <div class="form-group">
                   <label class="form-label" for="prof-curr-pass">Current Password <span
                       style="color: var(--accent-danger);">*</span></label>
                   <div style="position: relative;">
                     <input type="password" id="prof-curr-pass" class="form-control" required
-                      placeholder="Enter current password" autocomplete="current-password">
+                      placeholder="Enter current password" autocomplete="new-password">
                     <button type="button" class="btn-toggle-eye" onclick="togglePassField('prof-curr-pass', this)"
                       title="Show / Hide Password">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -2655,7 +2655,7 @@
         <h3 class="modal-title">Withdraw Wallet Funds</h3>
         <button class="modal-close" onclick="closeModal('modal-withdraw')">&times;</button>
       </div>
-      <form onsubmit="handleWithdrawSubmit(event)">
+      <form id="form-withdraw" onsubmit="handleWithdrawSubmit(event)" autocomplete="off">
         <div
           style="display: flex; justify-content: space-between; align-items: center; background: rgba(212, 175, 55, 0.08); border: 1px solid rgba(212, 175, 55, 0.25); padding: 12px 14px; border-radius: var(--radius-sm); margin-bottom: 16px;">
           <span style="font-size: 13px; color: var(--text-muted);">Available Withdrawal Balance</span>
@@ -2673,7 +2673,7 @@
         </div>
         <div class="form-group">
           <label class="form-label">Requested Amount ($)</label>
-          <input type="number" id="wdr-amount" class="form-control" min="10" step="0.01" value="100.00"
+          <input type="number" id="wdr-amount" class="form-control" min="10" step="0.01" placeholder="100.00"
             oninput="updateWithdrawalFeeCalc()" required>
         </div>
         <div class="form-group">
@@ -2713,7 +2713,7 @@
           </div>
           <div style="display: flex; justify-content: space-between; font-weight: 700;">
             <span>Net Received Amount:</span>
-            <span id="wdr-net-preview" style="color: var(--gold); font-family: var(--font-mono);">$99.00</span>
+            <span id="wdr-net-preview" style="color: var(--gold); font-family: var(--font-mono);">$0.00</span>
           </div>
         </div>
         <button type="submit" id="wdr-submit-btn" class="btn btn-primary" style="width: 100%; justify-content: center;">Submit Withdrawal
@@ -2729,7 +2729,7 @@
         <h3 class="modal-title">Buy Investment Plan</h3>
         <button class="modal-close" onclick="closeModal('modal-invest')">&times;</button>
       </div>
-      <form id="invest-form" onsubmit="handleInvestSubmit(event)" enctype="multipart/form-data">
+      <form id="invest-form" onsubmit="handleInvestSubmit(event)" enctype="multipart/form-data" autocomplete="off">
         <input type="hidden" id="inv-plan-name">
 
         <!-- Step 1: Plan & Amount -->
@@ -2863,7 +2863,7 @@
       </div>
 
       <!-- Reply Box -->
-      <form id="thread-reply-form" onsubmit="handleSendReply(event)">
+      <form id="thread-reply-form" onsubmit="handleSendReply(event)" autocomplete="off">
         <input type="hidden" id="thread-ticket-id">
         <div class="field" style="margin-bottom: 12px;">
           <label style="font-size: 12px; color: var(--mute);">Add a Reply</label>
@@ -4086,7 +4086,7 @@
   <div id="toast-container"></div>
 
   <!-- Scripts -->
-  <script src="js/app.js?v=21"></script>
+  <script src="js/app.js?v=22"></script>
 </body>
 
 </html>

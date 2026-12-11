@@ -868,5 +868,124 @@ class DemoAccountIsolationTests(TestCase):
         self.assertTrue(User.objects.filter(pk=real_user.pk).exists())
 
 
+class PendingInvestmentRequestLimitTests(TestCase):
+    def setUp(self):
+        self.user = make_user('inv_limit@test.com', 'inv_limit')
+        self.user.kyc_status = User.KYCStatus.APPROVED
+        self.user.save(update_fields=['kyc_status'])
+        self.plan = Plan.objects.create(
+            name='Starter Package',
+            cost=Decimal('120.00'),
+            trading_capital=Decimal('100.00'),
+            max_return_factor=Decimal('3.0'),
+            max_total_return=Decimal('350.00'),
+            weekly_roi_rate=Decimal('2.00'),
+            is_active=True,
+        )
+
+    def test_only_one_pending_investment_request_allowed(self):
+        from django.core import mail
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+
+        # Initially dashboard flag is False
+        dash_res = client.get('/api/v1/dashboard/')
+        self.assertEqual(dash_res.status_code, 200)
+        self.assertFalse(dash_res.data['has_pending_investment'])
+
+        # 1. First investment request succeeds (DEPOSIT_PENDING)
+        res1 = client.post('/api/v1/investments/', {
+            'plan': str(self.plan.id),
+            'deposit_network': 'BEP20',
+            'deposit_txn_hash': '0xabc123pending1',
+        }, format='json')
+        self.assertEqual(res1.status_code, 201)
+        inv1_id = res1.data['id']
+
+        dash_res = client.get('/api/v1/dashboard/')
+        self.assertTrue(dash_res.data['has_pending_investment'])
+
+        # 2. Second investment request while DEPOSIT_PENDING is rejected
+        mail.outbox.clear()
+        res2 = client.post('/api/v1/investments/', {
+            'plan': str(self.plan.id),
+            'deposit_network': 'TRC20',
+            'deposit_txn_hash': '0xabc123pending2',
+        }, format='json')
+        self.assertEqual(res2.status_code, 400)
+        self.assertIn('pending', str(res2.data).lower())
+        self.assertEqual(Investment.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(len(mail.outbox), 0)
+
+        # 3. Also blocked if status is PENDING
+        inv1 = Investment.objects.get(pk=inv1_id)
+        inv1.status = Investment.Status.PENDING
+        inv1.save(update_fields=['status'])
+
+        res3 = client.post('/api/v1/investments/', {
+            'plan': str(self.plan.id),
+            'deposit_network': 'BEP20',
+            'deposit_txn_hash': '0xabc123pending3',
+        }, format='json')
+        self.assertEqual(res3.status_code, 400)
+
+        # 4. Once ACTIVE (or REJECTED), user can submit another investment request
+        inv1.status = Investment.Status.ACTIVE
+        inv1.save(update_fields=['status'])
+        self.assertFalse(client.get('/api/v1/dashboard/').data['has_pending_investment'])
+
+        res4 = client.post('/api/v1/investments/', {
+            'plan': str(self.plan.id),
+            'deposit_network': 'BEP20',
+            'deposit_txn_hash': '0xabc123afteractive',
+        }, format='json')
+        self.assertEqual(res4.status_code, 201)
+        self.assertEqual(Investment.objects.filter(user=self.user).count(), 2)
+
+        # 5. Once REJECTED, allowed again
+        inv2 = Investment.objects.get(pk=res4.data['id'])
+        inv2.status = Investment.Status.REJECTED
+        inv2.save(update_fields=['status'])
+        self.assertFalse(client.get('/api/v1/dashboard/').data['has_pending_investment'])
+
+        res5 = client.post('/api/v1/investments/', {
+            'plan': str(self.plan.id),
+            'deposit_network': 'TRC20',
+            'deposit_txn_hash': '0xabc123afterreject',
+        }, format='json')
+        self.assertEqual(res5.status_code, 201)
+        self.assertEqual(Investment.objects.filter(user=self.user).count(), 3)
+
+    def test_create_serializer_atomic_guard_blocks_concurrent_pending(self):
+        from rest_framework import serializers as drf_serializers
+        from rest_framework.test import APIRequestFactory
+        from apps.investments.serializers import InvestmentCreateSerializer
+
+        Investment.objects.create(
+            user=self.user,
+            plan=self.plan,
+            cost=self.plan.cost,
+            trading_capital=self.plan.trading_capital,
+            amount=self.plan.trading_capital,
+            max_return=self.plan.max_total_return,
+            status=Investment.Status.DEPOSIT_PENDING,
+            deposit_network='BEP20',
+            deposit_txn_hash='0xexisting',
+        )
+
+        request = APIRequestFactory().post('/')
+        request.user = self.user
+        serializer = InvestmentCreateSerializer(context={'request': request})
+        with self.assertRaises(drf_serializers.ValidationError):
+            serializer.create({
+                'plan': self.plan,
+                'deposit_network': 'BEP20',
+                'deposit_txn_hash': '0xrace',
+            })
+
+
+
 
 

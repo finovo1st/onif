@@ -6,6 +6,7 @@ from django.db.models import Count, Q
 
 from apps.wallet.models import Wallet
 from apps.investments.models import Investment
+from apps.investments.serializers import user_has_pending_investment
 from apps.referrals.models import ReferralCommission
 from apps.core.models import PlatformSettings
 from apps.transactions.serializers import user_has_pending_withdrawal
@@ -117,6 +118,7 @@ class DashboardView(APIView):
             'total_invested': float(total_invested),
             'active_investments': active_investments,
             'total_profit': float(total_profit),
+            'has_pending_investment': user_has_pending_investment(user),
 
             # Income
             'direct_income': float(direct_income),

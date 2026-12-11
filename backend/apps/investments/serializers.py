@@ -1,7 +1,26 @@
 from decimal import Decimal
+from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 from .models import Plan, Investment
+
+ACTIVE_INVESTMENT_REQUEST_STATUSES = (
+    Investment.Status.DEPOSIT_PENDING,
+    Investment.Status.PENDING,
+)
+PENDING_INVESTMENT_ERROR = (
+    'You already have a pending investment deposit request. '
+    'Please wait for it to be verified before submitting another request.'
+)
+
+
+def user_has_pending_investment(user):
+    """Return True if the user already has a DEPOSIT_PENDING or PENDING investment."""
+    return Investment.objects.filter(
+        user=user,
+        status__in=ACTIVE_INVESTMENT_REQUEST_STATUSES,
+    ).exists()
 
 
 class PlanSerializer(serializers.ModelSerializer):
@@ -74,10 +93,18 @@ class InvestmentCreateSerializer(serializers.ModelSerializer):
                 'KYC verification required. You must submit your identity documents and get your KYC approved before purchasing an investment package.'
             )
 
+        if user_has_pending_investment(user):
+            raise serializers.ValidationError(PENDING_INVESTMENT_ERROR)
+
         plan = attrs['plan']
 
         if not plan.is_active:
             raise serializers.ValidationError({'plan': 'This investment plan is not currently active.'})
+
+        if 'deposit_txn_hash' in attrs and attrs['deposit_txn_hash']:
+            attrs['deposit_txn_hash'] = attrs['deposit_txn_hash'].strip()
+        if 'deposit_sender_address' in attrs and attrs['deposit_sender_address']:
+            attrs['deposit_sender_address'] = attrs['deposit_sender_address'].strip()
 
         if not attrs.get('deposit_txn_hash') and not attrs.get('deposit_proof'):
             raise serializers.ValidationError(
@@ -93,17 +120,22 @@ class InvestmentCreateSerializer(serializers.ModelSerializer):
         trading_capital = plan.trading_capital
         max_return = plan.max_total_return if plan.max_total_return else (trading_capital * plan.max_return_factor)
 
-        return Investment.objects.create(
-            user=user,
-            plan=plan,
-            cost=cost,
-            trading_capital=trading_capital,
-            amount=trading_capital,
-            max_return=max_return,
-            status=Investment.Status.DEPOSIT_PENDING,
-            deposit_network=validated_data.get('deposit_network', ''),
-            deposit_txn_hash=validated_data.get('deposit_txn_hash', ''),
-            deposit_sender_address=validated_data.get('deposit_sender_address', ''),
-            deposit_proof=validated_data.get('deposit_proof'),
-            deposit_submitted_at=timezone.now(),
-        )
+        with transaction.atomic():
+            get_user_model().objects.select_for_update().get(pk=user.pk)
+            if user_has_pending_investment(user):
+                raise serializers.ValidationError(PENDING_INVESTMENT_ERROR)
+
+            return Investment.objects.create(
+                user=user,
+                plan=plan,
+                cost=cost,
+                trading_capital=trading_capital,
+                amount=trading_capital,
+                max_return=max_return,
+                status=Investment.Status.DEPOSIT_PENDING,
+                deposit_network=validated_data.get('deposit_network', ''),
+                deposit_txn_hash=validated_data.get('deposit_txn_hash', ''),
+                deposit_sender_address=validated_data.get('deposit_sender_address', ''),
+                deposit_proof=validated_data.get('deposit_proof'),
+                deposit_submitted_at=timezone.now(),
+            )

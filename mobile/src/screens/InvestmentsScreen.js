@@ -121,6 +121,7 @@ export default function InvestmentsScreen({ onNavigate }) {
   const [proofFile, setProofFile] = useState(null);
   const [modalVisible, setModalVisible] = useState(false);
   const [lightboxVisible, setLightboxVisible] = useState(false);
+  const [hasPendingInvestmentFlag, setHasPendingInvestmentFlag] = useState(null);
 
   // Platform treasury deposit addresses and admin-set QR codes
   const [companyWallets, setCompanyWallets] = useState({
@@ -146,9 +147,21 @@ export default function InvestmentsScreen({ onNavigate }) {
     }
   };
 
+  const hasPendingInvestment =
+    typeof hasPendingInvestmentFlag === 'boolean'
+      ? hasPendingInvestmentFlag
+      : investments.some((inv) => {
+          const st = String(inv?.status || '').toUpperCase();
+          return st === 'DEPOSIT_PENDING' || st === 'PENDING';
+        });
+
   const loadPlansAndInvestments = async () => {
     try {
-      const fetchedPlans = await apiCall('/investments/plans/').catch(() => []);
+      const [fetchedPlans, dashData, walletData] = await Promise.all([
+        apiCall('/investments/plans/').catch(() => []),
+        apiCall('/dashboard/').catch(() => null),
+        apiCall('/dashboard/deposit-wallets/').catch(() => null),
+      ]);
       const planList = Array.isArray(fetchedPlans) ? fetchedPlans : (fetchedPlans?.results || []);
       if (planList.length > 0) {
         setPlans(planList);
@@ -156,9 +169,14 @@ export default function InvestmentsScreen({ onNavigate }) {
         setPlans(DEFAULT_TIERS);
       }
 
+      if (dashData) {
+        setHasPendingInvestmentFlag(
+          typeof dashData.has_pending_investment === 'boolean' ? dashData.has_pending_investment : null
+        );
+      }
+
       await loadInvestmentsData(1);
 
-      const walletData = await apiCall('/dashboard/deposit-wallets/').catch(() => null);
       if (walletData) {
         setCompanyWallets({
           BEP20: walletData.BEP20 || companyWallets.BEP20,
@@ -191,6 +209,7 @@ export default function InvestmentsScreen({ onNavigate }) {
     setProofFileName('');
     setProofFile(null);
     setModalVisible(true);
+    loadPlansAndInvestments();
   };
 
   const handlePickProof = async () => {
@@ -224,8 +243,18 @@ export default function InvestmentsScreen({ onNavigate }) {
   };
 
   const handleConfirmInvestment = async () => {
+    if (loading) return;
+    if (hasPendingInvestment) {
+      Alert.alert(
+        'Pending Request Active',
+        'You already have a pending investment deposit request. Please wait for it to be verified before submitting another request.'
+      );
+      return;
+    }
     const cost = Number(selectedPlan?.cost || selectedPlan?.package_cost || investAmount || 120);
-    if (!txHash && !proofFile) {
+    const trimmedTxHash = (txHash || '').trim();
+    const trimmedSender = (senderAddress || '').trim();
+    if (!trimmedTxHash && !proofFile) {
       Alert.alert('Missing Deposit Proof', 'Please enter your blockchain transaction hash (TxID) or upload a payment screenshot.');
       return;
     }
@@ -238,13 +267,13 @@ export default function InvestmentsScreen({ onNavigate }) {
       formData.append('amount', String(cost));
       formData.append('deposit_network', depositNetwork);
       formData.append('network', depositNetwork);
-      if (txHash) {
-        formData.append('deposit_txn_hash', txHash);
-        formData.append('txn_hash', txHash);
+      if (trimmedTxHash) {
+        formData.append('deposit_txn_hash', trimmedTxHash);
+        formData.append('txn_hash', trimmedTxHash);
       }
-      if (senderAddress) {
-        formData.append('deposit_sender_address', senderAddress);
-        formData.append('sender_wallet_address', senderAddress);
+      if (trimmedSender) {
+        formData.append('deposit_sender_address', trimmedSender);
+        formData.append('sender_wallet_address', trimmedSender);
       }
       if (proofFile) {
         formData.append('deposit_proof', {
@@ -267,6 +296,7 @@ export default function InvestmentsScreen({ onNavigate }) {
       );
       loadPlansAndInvestments();
     } catch (err) {
+      loadPlansAndInvestments();
       Alert.alert('Investment Error', err.message);
     } finally {
       setLoading(false);
@@ -504,6 +534,14 @@ export default function InvestmentsScreen({ onNavigate }) {
             </View>
 
             <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
+              {hasPendingInvestment && (
+                <View style={{ backgroundColor: 'rgba(245, 158, 11, 0.12)', borderColor: 'rgba(245, 158, 11, 0.35)', borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 14 }}>
+                  <Text style={{ color: colors.accentWarning, fontSize: 12, lineHeight: 18, fontWeight: '600' }}>
+                    You already have a pending investment deposit request. You can submit a new request once the current one is approved or rejected.
+                  </Text>
+                </View>
+              )}
+
               {/* Step 1: Package Overview */}
               <Text style={styles.stepTitle}>STEP 1 — PACKAGE OVERVIEW</Text>
               <View style={styles.step1Box}>
@@ -658,15 +696,17 @@ export default function InvestmentsScreen({ onNavigate }) {
                 <Text style={{ color: colors.textMuted, fontWeight: '600', fontSize: 13 }}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.modalBtnConfirm}
+                style={[styles.modalBtnConfirm, hasPendingInvestment && { opacity: 0.55 }]}
                 onPress={handleConfirmInvestment}
-                disabled={loading}
+                disabled={loading || hasPendingInvestment}
                 activeOpacity={0.8}
               >
                 {loading ? (
                   <ActivityIndicator color="#030507" />
                 ) : (
-                  <Text style={styles.modalBtnConfirmText}>Submit Proof &amp; Activate</Text>
+                  <Text style={styles.modalBtnConfirmText}>
+                    {hasPendingInvestment ? 'Pending Request Active' : 'Submit Proof & Activate'}
+                  </Text>
                 )}
               </TouchableOpacity>
             </View>

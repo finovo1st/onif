@@ -2730,6 +2730,10 @@
         <button class="modal-close" onclick="closeModal('modal-invest')">&times;</button>
       </div>
       <form id="invest-form" onsubmit="handleInvestSubmit(event)" enctype="multipart/form-data" autocomplete="off">
+        <div id="inv-pending-alert"
+          style="display: none; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fbbf24; padding: 11px 13px; border-radius: var(--radius-sm); margin-bottom: 16px; font-size: 12.5px; line-height: 1.45;">
+          You already have a pending investment deposit request. You can submit a new request once the current one is approved or rejected.
+        </div>
         <input type="hidden" id="inv-plan-name">
 
         <!-- Step 1: Plan & Amount -->
@@ -2833,7 +2837,7 @@
           <input type="file" id="inv-proof" class="form-control" accept="image/*,.pdf" style="padding: 8px;">
         </div>
 
-        <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center; margin-top: 4px;">
+        <button type="submit" id="inv-submit-btn" class="btn btn-primary" style="width: 100%; justify-content: center; margin-top: 4px;">
           Submit Investment &amp; Deposit Proof
         </button>
       </form>
@@ -4086,7 +4090,7 @@
   <div id="toast-container"></div>
 
   <!-- Scripts -->
-  <script src="js/app.js?v=22"></script>
+  <script src="js/app.js?v=23"></script>
 </body>
 
 </html>

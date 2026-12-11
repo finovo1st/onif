@@ -403,6 +403,7 @@ async function loadAllAPIData() {
         total_referral_income: overviewData.total_referral_income || 0,
         total_withdrawn: overviewData.total_withdrawn || 0,
         has_pending_withdrawal: Boolean(overviewData.has_pending_withdrawal),
+        has_pending_investment: Boolean(overviewData.has_pending_investment),
       };
       if (overviewData.active_level !== undefined) {
         state.user.active_level = overviewData.active_level;
@@ -2457,6 +2458,59 @@ document.addEventListener('keydown', function (e) {
 
 // ─── Investment Plan Modal & API Creation ─────────────────────────────────────
 
+function hasPendingInvestment() {
+  if (typeof state.wallet?.has_pending_investment === 'boolean') {
+    return state.wallet.has_pending_investment;
+  }
+  return Array.isArray(state.investments) && state.investments.some((inv) => {
+    const st = String(inv?.status || '').toUpperCase();
+    return st === 'DEPOSIT_PENDING' || st === 'PENDING';
+  });
+}
+
+function syncInvestModalState(isSubmitting = false) {
+  const isPending = hasPendingInvestment();
+  const pendingAlert = document.getElementById('inv-pending-alert');
+  if (pendingAlert) {
+    pendingAlert.style.display = isPending ? 'block' : 'none';
+  }
+  const submitBtn = document.getElementById('inv-submit-btn');
+  if (submitBtn) {
+    if (isSubmitting) {
+      submitBtn.disabled = true;
+      submitBtn.innerText = 'Submitting Proof...';
+      submitBtn.style.opacity = '0.7';
+      submitBtn.style.cursor = 'wait';
+    } else {
+      submitBtn.disabled = isPending;
+      submitBtn.innerText = isPending ? 'Pending Request Active' : 'Submit Investment & Deposit Proof';
+      submitBtn.style.opacity = isPending ? '0.6' : '1';
+      submitBtn.style.cursor = isPending ? 'not-allowed' : 'pointer';
+    }
+  }
+}
+
+async function refreshInvestModalLiveState() {
+  try {
+    const overviewData = await apiCall('/dashboard/');
+    if (!overviewData) return;
+    state.wallet = {
+      ...state.wallet,
+      balance: overviewData.wallet_balance || 0,
+      total_deposited: overviewData.total_deposited || 0,
+      total_roi_earned: overviewData.total_roi_earned || 0,
+      total_direct_income: overviewData.total_direct_income || 0,
+      total_referral_income: overviewData.total_referral_income || 0,
+      total_withdrawn: overviewData.total_withdrawn || 0,
+      has_pending_withdrawal: Boolean(overviewData.has_pending_withdrawal),
+      has_pending_investment: Boolean(overviewData.has_pending_investment),
+    };
+    syncInvestModalState();
+  } catch (_) {
+    // Keep cached state if live refresh fails
+  }
+}
+
 function openInvestModal(planId, planName, cost = 120, tradingCapital = 120, maxReturn = 350) {
   if (state.user && state.user.kyc_status !== 'APPROVED') {
     const kycSt = state.user.kyc_status;
@@ -2495,6 +2549,8 @@ function openInvestModal(planId, planName, cost = 120, tradingCapital = 120, max
   const depBox = document.getElementById('company-deposit-box');
   if (depBox) depBox.style.display = 'none';
 
+  syncInvestModalState();
+  refreshInvestModalLiveState();
   openModal('modal-invest');
 }
 
@@ -2575,11 +2631,18 @@ function updateMaxReturnCalc() {
 
 async function handleInvestSubmit(e) {
   e.preventDefault();
+  if (hasPendingInvestment()) {
+    showToast('You already have a pending investment deposit request. Please wait for it to be verified.', true);
+    return;
+  }
+  const submitBtn = document.getElementById('inv-submit-btn');
+  if (submitBtn && submitBtn.disabled) return;
+
   const plan = document.getElementById('inv-plan-name').value;
   const amount = document.getElementById('inv-amount').value;
   const network = document.getElementById('inv-network').value;
-  const txhash = document.getElementById('inv-txhash').value;
-  const sender = document.getElementById('inv-sender').value;
+  const txhash = (document.getElementById('inv-txhash').value || '').trim();
+  const sender = (document.getElementById('inv-sender').value || '').trim();
   const proofFile = document.getElementById('inv-proof').files[0];
 
   if (!network) {
@@ -2600,11 +2663,15 @@ async function handleInvestSubmit(e) {
   if (proofFile) formData.append('deposit_proof', proofFile);
 
   try {
+    syncInvestModalState(true);
     await apiCall('/investments/', 'POST', formData, /* isFormData */ true);
     closeModal('modal-invest');
     showToast('Investment submitted! Admin will verify your deposit and activate the plan.');
     await loadAllAPIData();
+    syncInvestModalState(false);
   } catch (err) {
+    await refreshInvestModalLiveState();
+    syncInvestModalState(false);
     showToast(err.message, true);
   }
 }

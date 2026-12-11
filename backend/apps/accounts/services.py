@@ -96,20 +96,27 @@ def send_withdrawal_otp_email(user: User) -> str:
 
 def verify_withdrawal_otp(user: User, otp: str) -> bool:
     """
-    Verify the given withdrawal OTP against the stored value.
+    Verify the given withdrawal OTP against the stored value atomically.
     Returns True if valid and not expired, False otherwise.
     Clears the OTP on successful verification.
     """
-    if not user.withdrawal_otp or not user.withdrawal_otp_expiry:
-        return False
-    if str(user.withdrawal_otp).strip() != str(otp).strip():
-        return False
-    if timezone.now() > user.withdrawal_otp_expiry:
-        return False
+    from django.db import transaction
 
-    # Clear OTP after successful use
+    with transaction.atomic():
+        locked_user = User.objects.select_for_update().get(pk=user.pk)
+        if not locked_user.withdrawal_otp or not locked_user.withdrawal_otp_expiry:
+            return False
+        if str(locked_user.withdrawal_otp).strip() != str(otp).strip():
+            return False
+        if timezone.now() > locked_user.withdrawal_otp_expiry:
+            return False
+
+        # Clear OTP after successful use
+        locked_user.withdrawal_otp = None
+        locked_user.withdrawal_otp_expiry = None
+        locked_user.save(update_fields=['withdrawal_otp', 'withdrawal_otp_expiry'])
+
     user.withdrawal_otp = None
     user.withdrawal_otp_expiry = None
-    user.save(update_fields=['withdrawal_otp', 'withdrawal_otp_expiry'])
     return True
 

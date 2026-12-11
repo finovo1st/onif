@@ -321,6 +321,7 @@ async function loadAllAPIData() {
         total_direct_income: overviewData.total_direct_income || 0,
         total_referral_income: overviewData.total_referral_income || 0,
         total_withdrawn: overviewData.total_withdrawn || 0,
+        has_pending_withdrawal: Boolean(overviewData.has_pending_withdrawal),
       };
       if (overviewData.active_level !== undefined) {
         state.user.active_level = overviewData.active_level;
@@ -2226,9 +2227,19 @@ function handleLogout() {
   showToast('Signed out of session.');
 }
 
-// Modal Toggle Handlers
-function openModal(modalId) {
-  if (modalId === 'modal-withdraw' && state.settings) {
+// Withdrawal helpers
+function hasPendingWithdrawal() {
+  if (typeof state.wallet?.has_pending_withdrawal === 'boolean') {
+    return state.wallet.has_pending_withdrawal;
+  }
+  return Array.isArray(state.withdrawals) && state.withdrawals.some((w) => {
+    const st = String(w?.status || '').toUpperCase();
+    return st === 'PENDING' || st === 'PROCESSING';
+  });
+}
+
+function syncWithdrawalModalState(isSubmitting = false) {
+  if (state.settings) {
     const profitFee = state.settings.PROFIT_WITHDRAWAL_FEE || 1.00;
     const profitMin = state.settings.MIN_PROFIT_WITHDRAWAL || 10.00;
 
@@ -2236,6 +2247,77 @@ function openModal(modalId) {
     if (select && select.options.length >= 1) {
       select.options[0].text = `Wallet Withdrawal (Fee $${Number(profitFee).toFixed(2)}, Min $${Number(profitMin).toFixed(2)})`;
     }
+    const amountInput = document.getElementById('wdr-amount');
+    if (amountInput) {
+      amountInput.min = String(Number(profitMin));
+    }
+  }
+
+  const availEl = document.getElementById('wdr-available-balance');
+  if (availEl) {
+    availEl.innerText = `$${Number(state.wallet?.balance || 0).toFixed(2)}`;
+  }
+  updateWithdrawalFeeCalc();
+
+  const isPending = hasPendingWithdrawal();
+  const pendingAlert = document.getElementById('wdr-pending-alert');
+  if (pendingAlert) {
+    pendingAlert.style.display = isPending ? 'block' : 'none';
+  }
+  const submitBtn = document.getElementById('wdr-submit-btn');
+  if (submitBtn) {
+    if (isSubmitting) {
+      submitBtn.disabled = true;
+      submitBtn.innerText = 'Submitting Request...';
+      submitBtn.style.opacity = '0.7';
+      submitBtn.style.cursor = 'wait';
+    } else {
+      submitBtn.disabled = isPending;
+      submitBtn.innerText = isPending ? 'Pending Request Active' : 'Submit Withdrawal Request';
+      submitBtn.style.opacity = isPending ? '0.6' : '1';
+      submitBtn.style.cursor = isPending ? 'not-allowed' : 'pointer';
+    }
+  }
+  const otpBtn = document.getElementById('btn-request-wdr-otp');
+  if (otpBtn) {
+    if (isPending) {
+      otpBtn.disabled = true;
+      otpBtn.style.opacity = '0.5';
+    } else if (!wdrOtpCooldownTimer) {
+      otpBtn.disabled = false;
+      otpBtn.style.opacity = '1';
+    }
+  }
+}
+
+async function refreshWithdrawalModalLiveState() {
+  try {
+    const overviewData = await apiCall('/dashboard/');
+    if (!overviewData) return;
+    state.wallet = {
+      ...state.wallet,
+      balance: overviewData.wallet_balance || 0,
+      total_deposited: overviewData.total_deposited || 0,
+      total_roi_earned: overviewData.total_roi_earned || 0,
+      total_direct_income: overviewData.total_direct_income || 0,
+      total_referral_income: overviewData.total_referral_income || 0,
+      total_withdrawn: overviewData.total_withdrawn || 0,
+      has_pending_withdrawal: Boolean(overviewData.has_pending_withdrawal),
+    };
+    if (overviewData.settings) {
+      state.settings = overviewData.settings;
+    }
+    syncWithdrawalModalState();
+  } catch (_) {
+    // Keep existing cached state if live refresh fails
+  }
+}
+
+// Modal Toggle Handlers
+function openModal(modalId) {
+  if (modalId === 'modal-withdraw') {
+    syncWithdrawalModalState();
+    refreshWithdrawalModalLiveState();
   }
   const modalEl = document.getElementById(modalId);
   if (modalEl) {
@@ -2438,6 +2520,10 @@ let wdrOtpCooldownTimer = null;
 
 async function requestWithdrawalOTP(e) {
   if (e) e.preventDefault();
+  if (hasPendingWithdrawal()) {
+    showToast('You already have a pending withdrawal request. Please wait for it to be processed.', true);
+    return;
+  }
   const btn = document.getElementById('btn-request-wdr-otp');
   if (btn && btn.disabled) return;
 
@@ -2463,7 +2549,9 @@ async function requestWithdrawalOTP(e) {
         clearInterval(wdrOtpCooldownTimer);
         wdrOtpCooldownTimer = null;
         if (btn) {
-          btn.disabled = false;
+          const isPending = hasPendingWithdrawal();
+          btn.disabled = isPending;
+          btn.style.opacity = isPending ? '0.5' : '1';
           btn.innerText = 'Resend Code';
         }
       } else {
@@ -2472,34 +2560,62 @@ async function requestWithdrawalOTP(e) {
     }, 1000);
   } catch (err) {
     if (btn) {
-      btn.disabled = false;
+      const isPending = hasPendingWithdrawal();
+      btn.disabled = isPending;
+      btn.style.opacity = isPending ? '0.5' : '1';
       btn.innerText = 'Get Code';
     }
+    await refreshWithdrawalModalLiveState();
     showToast(err.message || 'Failed to send OTP. Please try again.', true);
   }
 }
 
 async function handleWithdrawSubmit(e) {
   e.preventDefault();
+  if (hasPendingWithdrawal()) {
+    showToast('You already have a pending withdrawal request. Please wait for it to be processed.', true);
+    return;
+  }
+  const submitBtn = document.getElementById('wdr-submit-btn');
+  if (submitBtn && submitBtn.disabled) return;
+
   const withdrawal_type = document.getElementById('wdr-type').value;
   const amount = Number(document.getElementById('wdr-amount').value);
   const network = document.getElementById('wdr-network').value;
-  const wallet_address = document.getElementById('wdr-address').value;
+  const wallet_address = (document.getElementById('wdr-address').value || '').trim();
   const otp = (document.getElementById('wdr-otp')?.value || '').trim();
 
+  const minWithdrawal = Number(state.settings?.MIN_PROFIT_WITHDRAWAL || 10);
+  if (!Number.isFinite(amount) || amount < minWithdrawal) {
+    showToast(`Minimum withdrawal amount is $${minWithdrawal.toFixed(2)}.`, true);
+    return;
+  }
+  const availableBalance = Number(state.wallet?.balance || 0);
+  if (amount > availableBalance) {
+    showToast(`Insufficient wallet balance. Available: $${availableBalance.toFixed(2)}`, true);
+    return;
+  }
+  if (!wallet_address) {
+    showToast('Please enter your destination USDT wallet address.', true);
+    return;
+  }
   if (!otp) {
     showToast('Please enter the 6-digit withdrawal verification code.', true);
     return;
   }
 
   try {
+    syncWithdrawalModalState(true);
     await apiCall('/withdrawals/', 'POST', { withdrawal_type, amount, network, wallet_address, otp });
     closeModal('modal-withdraw');
     showToast('Withdrawal request submitted! Awaiting Admin approval.');
     const otpInput = document.getElementById('wdr-otp');
     if (otpInput) otpInput.value = '';
     await loadAllAPIData();
+    syncWithdrawalModalState(false);
   } catch (err) {
+    await refreshWithdrawalModalLiveState();
+    syncWithdrawalModalState(false);
     showToast(err.message, true);
   }
 }

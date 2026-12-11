@@ -8,6 +8,7 @@ from apps.wallet.models import Wallet
 from apps.investments.models import Investment
 from apps.referrals.models import ReferralCommission
 from apps.core.models import PlatformSettings
+from apps.transactions.serializers import user_has_pending_withdrawal
 
 
 class AppVersionView(APIView):
@@ -110,6 +111,7 @@ class DashboardView(APIView):
             'wallet_balance': float(wallet.balance) if wallet else 0.0,
             'total_deposited': float(wallet.total_deposited) if wallet else 0.0,
             'total_withdrawn': float(wallet.total_withdrawn) if wallet else 0.0,
+            'has_pending_withdrawal': user_has_pending_withdrawal(user),
 
             # Investments
             'total_invested': float(total_invested),

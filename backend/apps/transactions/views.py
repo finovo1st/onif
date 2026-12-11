@@ -3,7 +3,12 @@ from rest_framework.permissions import IsAuthenticated, IsAdminUser
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from .models import Deposit, Withdrawal
-from .serializers import DepositSerializer, WithdrawalSerializer
+from .serializers import (
+    DepositSerializer,
+    WithdrawalSerializer,
+    PENDING_WITHDRAWAL_ERROR,
+    user_has_pending_withdrawal,
+)
 
 
 class WithdrawalRequestOTPView(APIView):
@@ -14,6 +19,12 @@ class WithdrawalRequestOTPView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if user_has_pending_withdrawal(request.user):
+            return Response(
+                {'detail': PENDING_WITHDRAWAL_ERROR},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         from apps.accounts.services import send_withdrawal_otp_email
         try:
             send_withdrawal_otp_email(request.user)

@@ -60,7 +60,10 @@ class TransactionSerializerTests(TestCase):
             'network': NetworkChoices.TRC20,
             'wallet_address': 'TXYZ123'
         }
-        serializer = WithdrawalSerializer(data=data, context={'request': request})
+        serializer = WithdrawalSerializer(
+            data={**data, 'otp': '000000'},
+            context={'request': request},
+        )
         self.assertFalse(serializer.is_valid())
         self.assertIn('amount', serializer.errors)
         
@@ -164,6 +167,197 @@ class TransactionViewTests(APITestCase):
         # Verify notification email sent
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn('Withdrawal Request Received', mail.outbox[0].subject)
+
+    def test_create_withdrawal_blocked_while_pending(self):
+        from apps.wallet.services import credit_wallet
+        from apps.wallet.models import WalletTransaction
+        from apps.accounts.services import send_withdrawal_otp_email
+
+        credit_wallet(self.user, Decimal('100.00'), WalletTransaction.Category.DEPOSIT)
+        Withdrawal.objects.create(
+            user=self.user,
+            amount=Decimal('20.00'),
+            withdrawal_type=Withdrawal.WithdrawalType.PROFIT,
+            fee=Decimal('1.00'),
+            capital_charge=Decimal('0.00'),
+            net_amount=Decimal('19.00'),
+            network=NetworkChoices.TRC20,
+            wallet_address='TXYZ123',
+            status=Withdrawal.Status.PENDING,
+        )
+
+        # OTP request should be blocked while a withdrawal is pending
+        mail.outbox.clear()
+        otp_url = reverse('withdrawal_request_otp')
+        otp_res = self.client.post(otp_url, format='json')
+        self.assertEqual(otp_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('pending', otp_res.data['detail'].lower())
+        self.assertEqual(len(mail.outbox), 0)
+
+        # Submitting a second withdrawal should fail without consuming a pre-existing OTP
+        valid_otp = send_withdrawal_otp_email(self.user)
+        mail.outbox.clear()
+        url = reverse('withdrawal_list_create')
+        data = {
+            'amount': '15.00',
+            'withdrawal_type': Withdrawal.WithdrawalType.PROFIT,
+            'network': NetworkChoices.TRC20,
+            'wallet_address': 'TXYZ123',
+            'otp': valid_otp,
+        }
+        response = self.client.post(url, data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('pending', str(response.data).lower())
+        self.assertEqual(Withdrawal.objects.filter(user=self.user).count(), 1)
+        self.user.refresh_from_db()
+        self.assertIsNotNone(self.user.withdrawal_otp)
+
+    def test_create_withdrawal_allowed_after_processed(self):
+        from apps.wallet.services import credit_wallet
+        from apps.wallet.models import WalletTransaction
+        from apps.accounts.services import send_withdrawal_otp_email
+
+        credit_wallet(self.user, Decimal('100.00'), WalletTransaction.Category.DEPOSIT)
+        Withdrawal.objects.create(
+            user=self.user,
+            amount=Decimal('20.00'),
+            withdrawal_type=Withdrawal.WithdrawalType.PROFIT,
+            fee=Decimal('1.00'),
+            capital_charge=Decimal('0.00'),
+            net_amount=Decimal('19.00'),
+            network=NetworkChoices.TRC20,
+            wallet_address='TXYZ123',
+            status=Withdrawal.Status.APPROVED,
+        )
+
+        otp_res = self.client.post(reverse('withdrawal_request_otp'), format='json')
+        self.assertEqual(otp_res.status_code, status.HTTP_200_OK)
+
+        valid_otp = send_withdrawal_otp_email(self.user)
+        url = reverse('withdrawal_list_create')
+        data = {
+            'amount': '15.00',
+            'withdrawal_type': Withdrawal.WithdrawalType.PROFIT,
+            'network': NetworkChoices.TRC20,
+            'wallet_address': 'TXYZ123',
+            'otp': valid_otp,
+        }
+        response = self.client.post(url, data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Withdrawal.objects.filter(user=self.user).count(), 2)
+
+    def test_processing_withdrawal_also_blocks_new_requests_and_sets_dashboard_flag(self):
+        from apps.wallet.services import credit_wallet
+        from apps.wallet.models import WalletTransaction
+        from apps.accounts.services import send_withdrawal_otp_email
+
+        credit_wallet(self.user, Decimal('100.00'), WalletTransaction.Category.DEPOSIT)
+
+        # Initially dashboard and wallet report no pending withdrawal
+        dash_res = self.client.get('/api/v1/dashboard/')
+        self.assertEqual(dash_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(dash_res.data['has_pending_withdrawal'])
+
+        wallet_res = self.client.get('/api/v1/wallet/')
+        self.assertEqual(wallet_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(wallet_res.data['has_pending_withdrawal'])
+
+        wdr = Withdrawal.objects.create(
+            user=self.user,
+            amount=Decimal('25.00'),
+            withdrawal_type=Withdrawal.WithdrawalType.PROFIT,
+            fee=Decimal('1.00'),
+            capital_charge=Decimal('0.00'),
+            net_amount=Decimal('24.00'),
+            network=NetworkChoices.TRC20,
+            wallet_address='TXYZ123',
+            status=Withdrawal.Status.PROCESSING,
+        )
+
+        # Dashboard and wallet should now report pending withdrawal
+        dash_res = self.client.get('/api/v1/dashboard/')
+        self.assertTrue(dash_res.data['has_pending_withdrawal'])
+        wallet_res = self.client.get('/api/v1/wallet/')
+        self.assertTrue(wallet_res.data['has_pending_withdrawal'])
+
+        # OTP and withdrawal submission should both be rejected
+        otp_res = self.client.post(reverse('withdrawal_request_otp'), format='json')
+        self.assertEqual(otp_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        valid_otp = send_withdrawal_otp_email(self.user)
+        post_res = self.client.post(reverse('withdrawal_list_create'), {
+            'amount': '15.00',
+            'withdrawal_type': Withdrawal.WithdrawalType.PROFIT,
+            'network': NetworkChoices.TRC20,
+            'wallet_address': 'TXYZ123',
+            'otp': valid_otp,
+        }, format='json')
+        self.assertEqual(post_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Once rejected, dashboard/wallet flags reset and new request succeeds
+        wdr.status = Withdrawal.Status.REJECTED
+        wdr.save(update_fields=['status'])
+
+        self.assertFalse(self.client.get('/api/v1/dashboard/').data['has_pending_withdrawal'])
+        self.assertFalse(self.client.get('/api/v1/wallet/').data['has_pending_withdrawal'])
+
+        post_res_2 = self.client.post(reverse('withdrawal_list_create'), {
+            'amount': '15.00',
+            'withdrawal_type': Withdrawal.WithdrawalType.PROFIT,
+            'network': NetworkChoices.TRC20,
+            'wallet_address': 'TXYZ123',
+            'otp': valid_otp,
+        }, format='json')
+        self.assertEqual(post_res_2.status_code, status.HTTP_201_CREATED)
+
+    def test_serializer_create_guards_atomic_pending_and_balance(self):
+        from rest_framework import serializers as drf_serializers
+        from rest_framework.test import APIRequestFactory
+        from apps.transactions.serializers import WithdrawalSerializer
+        from apps.wallet.services import credit_wallet, debit_wallet
+        from apps.wallet.models import WalletTransaction
+
+        credit_wallet(self.user, Decimal('50.00'), WalletTransaction.Category.DEPOSIT)
+        request = APIRequestFactory().post('/')
+        request.user = self.user
+        serializer = WithdrawalSerializer(context={'request': request})
+
+        # Simulate balance drop between validate() and create()
+        debit_wallet(self.user, Decimal('45.00'), WalletTransaction.Category.ADJUSTMENT)
+        with self.assertRaises(drf_serializers.ValidationError):
+            serializer.create({
+                'amount': Decimal('20.00'),
+                'withdrawal_type': Withdrawal.WithdrawalType.PROFIT,
+                'fee': Decimal('1.00'),
+                'capital_charge': Decimal('0.00'),
+                'net_amount': Decimal('19.00'),
+                'network': NetworkChoices.TRC20,
+                'wallet_address': 'TXYZ123',
+            })
+
+        # Restore balance, then insert a pending withdrawal between validate() and create()
+        credit_wallet(self.user, Decimal('45.00'), WalletTransaction.Category.DEPOSIT)
+        Withdrawal.objects.create(
+            user=self.user,
+            amount=Decimal('10.00'),
+            withdrawal_type=Withdrawal.WithdrawalType.PROFIT,
+            fee=Decimal('1.00'),
+            capital_charge=Decimal('0.00'),
+            net_amount=Decimal('9.00'),
+            network=NetworkChoices.TRC20,
+            wallet_address='TXYZ123',
+            status=Withdrawal.Status.PENDING,
+        )
+        with self.assertRaises(drf_serializers.ValidationError):
+            serializer.create({
+                'amount': Decimal('20.00'),
+                'withdrawal_type': Withdrawal.WithdrawalType.PROFIT,
+                'fee': Decimal('1.00'),
+                'capital_charge': Decimal('0.00'),
+                'net_amount': Decimal('19.00'),
+                'network': NetworkChoices.TRC20,
+                'wallet_address': 'TXYZ123',
+            })
 
 
 class TransactionAdminTests(TestCase):

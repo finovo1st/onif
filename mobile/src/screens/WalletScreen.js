@@ -28,6 +28,7 @@ export default function WalletScreen({ onNavigate }) {
     total_deposited: 0.0,
     total_withdrawn: 0.0,
     lifetime_earnings: 0.0,
+    has_pending_withdrawal: null,
   });
 
   const [deposits, setDeposits] = useState([]);
@@ -59,7 +60,27 @@ export default function WalletScreen({ onNavigate }) {
   const [otpSending, setOtpSending] = useState(false);
   const [otpCooldown, setOtpCooldown] = useState(0);
 
+  const hasPendingWithdrawal =
+    typeof walletStats.has_pending_withdrawal === 'boolean'
+      ? walletStats.has_pending_withdrawal
+      : withdrawals.some((w) => {
+          const st = String(w?.status || '').toUpperCase();
+          return st === 'PENDING' || st === 'PROCESSING';
+        });
+
+  const openWithdrawModal = () => {
+    setWdrModalVisible(true);
+    loadWalletData();
+  };
+
   const handleRequestOtp = async () => {
+    if (hasPendingWithdrawal) {
+      Alert.alert(
+        'Pending Withdrawal',
+        'You already have a pending withdrawal request. Please wait for it to be processed before submitting another request.'
+      );
+      return;
+    }
     if (otpCooldown > 0 || otpSending) return;
     setOtpSending(true);
     try {
@@ -76,6 +97,7 @@ export default function WalletScreen({ onNavigate }) {
         });
       }, 1000);
     } catch (err) {
+      loadWalletData();
       Alert.alert('OTP Error', err.message || 'Failed to send OTP.');
     } finally {
       setOtpSending(false);
@@ -143,6 +165,7 @@ export default function WalletScreen({ onNavigate }) {
           total_deposited: data.total_deposited || 0,
           total_withdrawn: data.total_withdrawn || 0,
           lifetime_earnings: (data.total_roi_earned || 0) + (data.total_direct_income || 0) + (data.total_referral_income || 0),
+          has_pending_withdrawal: typeof data.has_pending_withdrawal === 'boolean' ? data.has_pending_withdrawal : null,
         });
       }
 
@@ -171,17 +194,26 @@ export default function WalletScreen({ onNavigate }) {
   const netReceived = Math.max(0, Number(wdrAmount || 0) - fee);
 
   const handleWithdrawSubmit = async () => {
+    if (loading) return;
+    if (hasPendingWithdrawal) {
+      Alert.alert(
+        'Pending Withdrawal',
+        'You already have a pending withdrawal request. Please wait for it to be processed before submitting another request.'
+      );
+      return;
+    }
     const amt = Number(wdrAmount);
     const minAmt = wdrType === 'PROFIT' ? 10 : 100;
-    if (!amt || amt < minAmt) {
+    if (!Number.isFinite(amt) || amt < minAmt) {
       Alert.alert('Validation Error', `Minimum ${wdrType.toLowerCase()} withdrawal is $${minAmt} USDT.`);
       return;
     }
-    if (amt > walletStats.wallet_balance) {
-      Alert.alert('Insufficient Balance', `You have $${Number(walletStats.wallet_balance).toFixed(2)} available.`);
+    if (amt > Number(walletStats.wallet_balance || 0)) {
+      Alert.alert('Insufficient Balance', `You have $${Number(walletStats.wallet_balance || 0).toFixed(2)} available.`);
       return;
     }
-    if (!wdrAddress) {
+    const trimmedAddress = (wdrAddress || '').trim();
+    if (!trimmedAddress) {
       Alert.alert('Missing Address', 'Please paste your destination USDT wallet address.');
       return;
     }
@@ -196,7 +228,7 @@ export default function WalletScreen({ onNavigate }) {
         withdrawal_type: wdrType,
         amount: amt,
         network: wdrNetwork,
-        wallet_address: wdrAddress,
+        wallet_address: trimmedAddress,
         otp: wdrOtp.trim(),
       });
 
@@ -208,6 +240,7 @@ export default function WalletScreen({ onNavigate }) {
       );
       loadWalletData();
     } catch (err) {
+      loadWalletData();
       Alert.alert('Withdrawal Error', err.message);
     } finally {
       setLoading(false);
@@ -285,7 +318,7 @@ export default function WalletScreen({ onNavigate }) {
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.btnSecondary}
-          onPress={() => setWdrModalVisible(true)}
+          onPress={openWithdrawModal}
           activeOpacity={0.7}
         >
           <Feather name="arrow-up-right" size={14} color={colors.textMain} style={{ marginRight: 4 }} />
@@ -498,6 +531,22 @@ export default function WalletScreen({ onNavigate }) {
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 440 }}>
+              {/* Available Withdrawal Balance */}
+              <View style={[styles.calcPreviewBox, { marginTop: 0, marginBottom: 14, borderColor: 'rgba(212, 175, 55, 0.3)', borderWidth: 1 }]}>
+                <View style={styles.calcRow}>
+                  <Text style={styles.calcLabel}>Available Withdrawal Balance:</Text>
+                  <Text style={styles.calcValGold}>${Number(walletStats.wallet_balance || 0).toFixed(2)} USDT</Text>
+                </View>
+              </View>
+
+              {hasPendingWithdrawal && (
+                <View style={{ backgroundColor: 'rgba(245, 158, 11, 0.12)', borderColor: 'rgba(245, 158, 11, 0.35)', borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 14 }}>
+                  <Text style={{ color: colors.accentWarning, fontSize: 12, lineHeight: 18, fontWeight: '600' }}>
+                    You already have a pending withdrawal request. You can submit a new request once the current one is approved or rejected.
+                  </Text>
+                </View>
+              )}
+
               {/* Type Toggle */}
               <Text style={styles.label}>Withdrawal Type *</Text>
               <View style={styles.toggleRow}>
@@ -564,8 +613,8 @@ export default function WalletScreen({ onNavigate }) {
               {/* Withdrawal OTP */}
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }}>
                 <Text style={[styles.label, { marginTop: 0 }]}>Security Authorization OTP *</Text>
-                <TouchableOpacity onPress={handleRequestOtp} disabled={otpCooldown > 0 || otpSending}>
-                  <Text style={{ color: otpCooldown > 0 ? colors.textDim : colors.goldSoft, fontSize: 12, fontWeight: '700' }}>
+                <TouchableOpacity onPress={handleRequestOtp} disabled={hasPendingWithdrawal || otpCooldown > 0 || otpSending}>
+                  <Text style={{ color: (hasPendingWithdrawal || otpCooldown > 0) ? colors.textDim : colors.goldSoft, fontSize: 12, fontWeight: '700' }}>
                     {otpSending ? 'Sending...' : otpCooldown > 0 ? `Resend in ${otpCooldown}s` : 'Get Code'}
                   </Text>
                 </TouchableOpacity>
@@ -602,15 +651,17 @@ export default function WalletScreen({ onNavigate }) {
                 <Text style={{ color: colors.textMuted, fontWeight: '600', fontSize: 13 }}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.modalBtnConfirm}
+                style={[styles.modalBtnConfirm, hasPendingWithdrawal && { opacity: 0.55 }]}
                 onPress={handleWithdrawSubmit}
-                disabled={loading}
+                disabled={loading || hasPendingWithdrawal}
                 activeOpacity={0.8}
               >
                 {loading ? (
                   <ActivityIndicator color="#030507" />
                 ) : (
-                  <Text style={styles.modalBtnConfirmText}>Submit Withdrawal Request</Text>
+                  <Text style={styles.modalBtnConfirmText}>
+                    {hasPendingWithdrawal ? 'Pending Request Active' : 'Submit Withdrawal Request'}
+                  </Text>
                 )}
               </TouchableOpacity>
             </View>

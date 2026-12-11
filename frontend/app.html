@@ -2656,6 +2656,15 @@
         <button class="modal-close" onclick="closeModal('modal-withdraw')">&times;</button>
       </div>
       <form onsubmit="handleWithdrawSubmit(event)">
+        <div
+          style="display: flex; justify-content: space-between; align-items: center; background: rgba(212, 175, 55, 0.08); border: 1px solid rgba(212, 175, 55, 0.25); padding: 12px 14px; border-radius: var(--radius-sm); margin-bottom: 16px;">
+          <span style="font-size: 13px; color: var(--text-muted);">Available Withdrawal Balance</span>
+          <span id="wdr-available-balance" style="font-size: 16px; font-weight: 700; color: var(--gold); font-family: var(--font-mono);">$0.00</span>
+        </div>
+        <div id="wdr-pending-alert"
+          style="display: none; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fbbf24; padding: 11px 13px; border-radius: var(--radius-sm); margin-bottom: 16px; font-size: 12.5px; line-height: 1.45;">
+          You already have a pending withdrawal request. You can submit a new request once the current one is approved or rejected.
+        </div>
         <div class="form-group">
           <label class="form-label">Withdrawal Type</label>
           <select id="wdr-type" class="form-control" onchange="updateWithdrawalFeeCalc()">
@@ -2707,7 +2716,7 @@
             <span id="wdr-net-preview" style="color: var(--gold); font-family: var(--font-mono);">$99.00</span>
           </div>
         </div>
-        <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">Submit Withdrawal
+        <button type="submit" id="wdr-submit-btn" class="btn btn-primary" style="width: 100%; justify-content: center;">Submit Withdrawal
           Request</button>
       </form>
     </div>
@@ -4077,7 +4086,7 @@
   <div id="toast-container"></div>
 
   <!-- Scripts -->
-  <script src="js/app.js?v=20"></script>
+  <script src="js/app.js?v=21"></script>
 </body>
 
 </html>

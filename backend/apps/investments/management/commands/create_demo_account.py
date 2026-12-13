@@ -6,9 +6,10 @@ ROI + referral income since a specified past date.
 Completely isolated from real platform metrics, CompanyWallet, real users, and
 SMTP emails via `User.is_demo = True`.
 """
+import random
 import uuid
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
@@ -103,7 +104,13 @@ class Command(BaseCommand):
         parser.add_argument(
             '--plan',
             default='',
-            help='Plan name or cost (e.g. "Package 3" or "575"). Defaults to the first active plan.',
+            help='Single plan name or cost/capital (e.g. "Package 3", "575", or "5k"). Defaults to the first active plan.',
+        )
+        parser.add_argument(
+            '--plans',
+            nargs='+',
+            default=None,
+            help='Multiple plans for the root demo account staggered over time (e.g. --plans 5k 10k 10k). Overrides --plan.',
         )
         parser.add_argument(
             '--with-referrals',
@@ -140,17 +147,22 @@ class Command(BaseCommand):
         if not plan_arg:
             return active_plans.first()
 
-        plan = active_plans.filter(name__iexact=plan_arg.strip()).first()
+        raw = plan_arg.strip()
+        plan = active_plans.filter(name__iexact=raw).first()
         if plan:
             return plan
         try:
-            cost_val = Decimal(plan_arg.strip())
-            plan = active_plans.filter(cost=cost_val).first()
+            cleaned = raw.lstrip('$').replace(',', '')
+            if cleaned.lower().endswith('k'):
+                amt_val = Decimal(cleaned[:-1]) * Decimal('1000')
+            else:
+                amt_val = Decimal(cleaned)
+            plan = active_plans.filter(cost=amt_val).first() or active_plans.filter(trading_capital=amt_val).first()
             if plan:
                 return plan
         except Exception:
             pass
-        available = ', '.join(f"'{p.name}' (${p.cost})" for p in active_plans)
+        available = ', '.join(f"'{p.name}' (cost=${p.cost}, capital=${p.trading_capital})" for p in active_plans)
         raise CommandError(f"Plan '{plan_arg}' not found. Available: {available}")
 
     def _create_demo_user(
@@ -195,37 +207,51 @@ class Command(BaseCommand):
                 )
         return user
 
-    def _snapshot_ids(self, demo_user_ids: list) -> tuple[set, set, set]:
+    def _snapshot_ids(self, demo_user_ids: list, run_started_at: datetime) -> tuple[set, set, set]:
         tx_ids = set(
-            WalletTransaction.objects.filter(wallet__user_id__in=demo_user_ids).values_list('id', flat=True)
+            WalletTransaction.objects.filter(
+                wallet__user_id__in=demo_user_ids,
+                created_at__gte=run_started_at,
+            ).values_list('id', flat=True)
         )
         comm_ids = set(
-            ReferralCommission.objects.filter(user_id__in=demo_user_ids).values_list('id', flat=True)
+            ReferralCommission.objects.filter(
+                user_id__in=demo_user_ids,
+                created_at__gte=run_started_at,
+            ).values_list('id', flat=True)
         )
         notif_ids = set(
-            Notification.objects.filter(user_id__in=demo_user_ids).values_list('id', flat=True)
+            Notification.objects.filter(
+                user_id__in=demo_user_ids,
+                created_at__gte=run_started_at,
+            ).values_list('id', flat=True)
         )
         return tx_ids, comm_ids, notif_ids
 
     def _backdate_new_records(
         self,
         demo_user_ids: list,
+        run_started_at: datetime,
         before: tuple[set, set, set],
         target_dt: datetime,
     ) -> None:
         prev_tx, prev_comm, prev_notif = before
         WalletTransaction.objects.filter(
-            wallet__user_id__in=demo_user_ids
+            wallet__user_id__in=demo_user_ids,
+            created_at__gte=run_started_at,
         ).exclude(id__in=prev_tx).update(created_at=target_dt)
         ReferralCommission.objects.filter(
-            user_id__in=demo_user_ids
+            user_id__in=demo_user_ids,
+            created_at__gte=run_started_at,
         ).exclude(id__in=prev_comm).update(created_at=target_dt)
         Notification.objects.filter(
-            user_id__in=demo_user_ids
+            user_id__in=demo_user_ids,
+            created_at__gte=run_started_at,
         ).exclude(id__in=prev_notif).update(created_at=target_dt)
 
     @transaction.atomic
     def handle(self, *args, **options):
+        run_started_at = timezone.now()
         email = options['email'].strip().lower()
         password = options['password']
         today = timezone.now().date()
@@ -263,7 +289,10 @@ class Command(BaseCommand):
                 raise CommandError(str(exc)) from exc
             self.stdout.write(self.style.WARNING(f"Purged existing demo tree ({purged} users removed)."))
 
-        root_plan = self._resolve_plan(options['plan'])
+        if options['plans']:
+            root_plans = [self._resolve_plan(p) for p in options['plans']]
+        else:
+            root_plans = [self._resolve_plan(options['plan'])]
         all_plans = list(Plan.objects.filter(is_active=True).order_by('cost'))
         username = options['username'].strip() or _unique_username(email.split('@')[0])
         if User.objects.filter(username__iexact=username).exists():
@@ -282,12 +311,19 @@ class Command(BaseCommand):
         )
 
         demo_users = [root_user]
+        total_span = max(1, (today - start_date).days)
         # List of (user, plan, activation_date)
-        scheduled_investments = [(root_user, root_plan, start_date)]
+        scheduled_investments = []
+        for idx, r_plan in enumerate(root_plans):
+            if idx == 0:
+                act_day = start_date
+            else:
+                offset = min(total_span, max(1, (idx * total_span) // max(len(root_plans) + 1, 2)))
+                act_day = min(today, start_date + timedelta(days=offset))
+            scheduled_investments.append((root_user, r_plan, act_day))
 
         if options['with_referrals']:
             num_directs = max(1, options['directs'])
-            total_span = max(1, (today - start_date).days)
 
             def _stagger_date(step: int, max_steps: int) -> date:
                 offset = min(total_span, max(1, (step * total_span) // max(max_steps + 2, 1)))
@@ -353,8 +389,8 @@ class Command(BaseCommand):
             # 2a. Activate investments scheduled for current_day
             for u, p in activations_by_day.get(current_day, []):
                 max_ret = p.max_total_return or (p.trading_capital * p.max_return_factor)
-                act_dt = _aware_dt(current_day, 11, 0)
-                before = self._snapshot_ids(demo_user_ids)
+                act_dt = min(_aware_dt(current_day, 11, 0), run_started_at - timedelta(seconds=1))
+                before = self._snapshot_ids(demo_user_ids, run_started_at)
 
                 inv = Investment.objects.create(
                     user=u,
@@ -379,7 +415,7 @@ class Command(BaseCommand):
                 inv.refresh_from_db()
 
                 distribute_direct_income(inv)
-                self._backdate_new_records(demo_user_ids, before, act_dt)
+                self._backdate_new_records(demo_user_ids, run_started_at, before, act_dt)
                 active_investments.append(inv)
 
                 curr = u.parent
@@ -389,15 +425,17 @@ class Command(BaseCommand):
 
             # 2b. Run weekly Saturday ROI for all demo investments activated before today
             if current_day.weekday() == 5 and current_day > start_date:
-                sat_dt = _aware_dt(current_day, 0, 5)
+                sat_dt = min(_aware_dt(current_day, 0, 5), run_started_at - timedelta(seconds=1))
+                before = self._snapshot_ids(demo_user_ids, run_started_at)
+                sat_had_payout = False
                 for inv in active_investments:
                     inv.refresh_from_db()
                     if inv.status != Investment.Status.ACTIVE or inv.start_date >= current_day:
                         continue
-                    before = self._snapshot_ids(demo_user_ids)
                     roi_amt = distribute_roi_for_investment(inv, mode='by_day', as_of_date=current_day)
                     if roi_amt > Decimal('0.00'):
                         roi_cycles_run += 1
+                        sat_had_payout = True
                         inv.refresh_from_db(fields=['status'])
                         if inv.status == Investment.Status.COMPLETED:
                             Notification.objects.create(
@@ -421,7 +459,8 @@ class Command(BaseCommand):
                                 notification_type=Notification.NotificationType.INVESTMENT,
                                 reference_id=str(inv.id),
                             )
-                        self._backdate_new_records(demo_user_ids, before, sat_dt)
+                if sat_had_payout:
+                    self._backdate_new_records(demo_user_ids, run_started_at, before, sat_dt)
 
             current_day += timedelta(days=1)
 
@@ -445,8 +484,25 @@ class Command(BaseCommand):
             if target_total < min_valid * num_withdrawals and available >= min_valid * num_withdrawals:
                 target_total = available
 
+            avg_chunk = target_total / Decimal(max(1, num_withdrawals))
+            if avg_chunk >= Decimal('150.00'):
+                step = Decimal('100.00')
+            elif avg_chunk >= Decimal('25.00'):
+                step = Decimal('10.00')
+            else:
+                step = Decimal('1.00')
+
+            min_stepped = (
+                (min_valid / step).quantize(Decimal('1'), rounding=ROUND_CEILING) * step
+                if available >= step * num_withdrawals
+                else min_valid
+            )
+            min_slot_amt = max(min_valid, min_stepped)
+
+            rng = random.Random(f"{email}:{num_withdrawals}")
             span_days = max(1, (today - start_date).days)
             first_wdr_day = min(span_days, max(1, span_days // 4))
+            prev_w_offset = first_wdr_day - 1
 
             for idx in range(num_withdrawals):
                 root_wallet.refresh_from_db()
@@ -454,20 +510,42 @@ class Command(BaseCommand):
                 if root_wallet.balance < min_valid:
                     break
 
-                # Allocate evenly from remaining target budget, bounded by [min_valid, root_wallet.balance]
+                # Allocate from remaining target budget with gradual growth & organic variation, rounded to nearest step
                 spent_so_far = available - root_wallet.balance
-                remaining_budget = max(min_valid, target_total - spent_so_far)
-                chunk = (remaining_budget / Decimal(remaining_slots)).quantize(Decimal('1.00'))
-                w_amt = max(min_valid, min(chunk, root_wallet.balance))
+                remaining_budget = max(min_slot_amt, target_total - spent_so_far)
+                base_chunk = remaining_budget / Decimal(remaining_slots)
+
+                ramp = 0.78 + 0.44 * (idx / max(num_withdrawals - 1, 1)) if num_withdrawals > 1 else 1.0
+                jitter = rng.uniform(0.86, 1.14) if num_withdrawals > 1 else 1.0
+                varied = base_chunk * Decimal(f"{ramp * jitter:.4f}")
+                rounded = (varied / step).quantize(Decimal('1'), rounding=ROUND_HALF_UP) * step
+
+                reserve_for_later = min_slot_amt * Decimal(remaining_slots - 1)
+                max_for_slot = root_wallet.balance - reserve_for_later
+                if max_for_slot < min_valid:
+                    max_for_slot = root_wallet.balance
+
+                if max_for_slot >= step:
+                    max_stepped = (max_for_slot / step).quantize(Decimal('1'), rounding=ROUND_DOWN) * step
+                    w_amt = max(min_slot_amt if max_stepped >= min_slot_amt else min_valid, min(rounded, max_stepped))
+                else:
+                    w_amt = max(min_valid, min(rounded, max_for_slot))
+
                 if w_amt < min_valid or w_amt > root_wallet.balance:
                     break
 
                 progress = (idx + 1) / (num_withdrawals + 1)
-                w_offset = first_wdr_day + int((span_days - first_wdr_day) * progress)
+                base_offset = first_wdr_day + int((span_days - first_wdr_day) * progress)
+                day_jitter = rng.randint(-4, 4) if (span_days - first_wdr_day) > num_withdrawals * 3 else 0
+                w_offset = max(prev_w_offset + 1, min(span_days, base_offset + day_jitter)) if prev_w_offset < span_days else span_days
+                prev_w_offset = w_offset
                 w_day = min(today, start_date + timedelta(days=w_offset))
-                w_dt = _aware_dt(w_day, 15, (idx * 7) % 60)
+                w_dt = min(
+                    _aware_dt(w_day, rng.randint(11, 20), rng.randint(0, 59)),
+                    run_started_at - timedelta(seconds=1),
+                )
 
-                before = self._snapshot_ids(demo_user_ids)
+                before = self._snapshot_ids(demo_user_ids, run_started_at)
                 payout_addr = f"0x{uuid.uuid4().hex}{uuid.uuid4().hex[:8]}"
                 debit_wallet(
                     user=root_user,
@@ -490,7 +568,7 @@ class Command(BaseCommand):
                     txn_hash=f"0x{uuid.uuid4().hex}{uuid.uuid4().hex[:32]}",
                 )
                 Withdrawal.objects.filter(pk=w.pk).update(created_at=w_dt)
-                self._backdate_new_records(demo_user_ids, before, w_dt)
+                self._backdate_new_records(demo_user_ids, run_started_at, before, w_dt)
                 withdrawals_created += 1
 
             if withdrawals_created < num_withdrawals:
@@ -506,10 +584,13 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS('=' * 64))
         self.stdout.write(self.style.SUCCESS('Demo Account Created (Isolated: is_demo=True)'))
         self.stdout.write(self.style.SUCCESS('=' * 64))
+        plans_summary = ', '.join(f"{p.name} (${p.cost})" for p in root_plans)
+        total_invested_cost = sum(p.cost for p in root_plans)
         self.stdout.write(f"  Login Email:      {root_user.email}")
         self.stdout.write(f"  Password:         {password}")
         self.stdout.write(f"  Start Date:       {start_date}")
-        self.stdout.write(f"  Plan:             {root_plan.name} (${root_plan.cost})")
+        self.stdout.write(f"  Plans ({len(root_plans)}):        {plans_summary}")
+        self.stdout.write(f"  Total Invested:   ${total_invested_cost:.2f}")
         self.stdout.write(f"  Demo Tree Size:   {len(demo_users)} users (all is_demo=True)")
         self.stdout.write(f"  ROI Payouts Run:  {roi_cycles_run} Saturday distributions")
         self.stdout.write(f"  Withdrawals:      {withdrawals_created}")

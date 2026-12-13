@@ -867,6 +867,61 @@ class DemoAccountIsolationTests(TestCase):
         self.assertEqual(Investment.objects.filter(user__is_demo=True).count(), 0)
         self.assertTrue(User.objects.filter(pk=real_user.pk).exists())
 
+    def test_create_demo_account_multiple_plans_staggered(self):
+        from datetime import timedelta
+        from django.core.management import call_command
+        from apps.transactions.models import Withdrawal
+
+        p5k, _ = Plan.objects.get_or_create(
+            name='Package 5',
+            defaults={
+                'cost': Decimal('5500.00'),
+                'trading_capital': Decimal('5000.00'),
+                'max_return_factor': Decimal('3.0'),
+                'max_total_return': Decimal('16500.00'),
+                'weekly_roi_rate': Decimal('2.00'),
+                'is_active': True,
+            },
+        )
+        p10k, _ = Plan.objects.get_or_create(
+            name='Package 6',
+            defaults={
+                'cost': Decimal('11000.00'),
+                'trading_capital': Decimal('10000.00'),
+                'max_return_factor': Decimal('3.0'),
+                'max_total_return': Decimal('33000.00'),
+                'weekly_roi_rate': Decimal('2.00'),
+                'is_active': True,
+            },
+        )
+
+        start_d = (timezone.now().date() - timedelta(days=180)).isoformat()
+        call_command(
+            'create_demo_account',
+            '--email', 'vikram.patel@test.com',
+            '--first-name', 'Vikram',
+            '--last-name', 'Patel',
+            '--start-date', start_d,
+            '--plans', '5k', '10k', '10k',
+            '--withdrawals', '4',
+        )
+
+        demo_user = User.objects.get(email='vikram.patel@test.com')
+        invs = list(Investment.objects.filter(user=demo_user).order_by('start_date', 'created_at'))
+        self.assertEqual(len(invs), 3)
+        self.assertEqual([i.plan_id for i in invs], [p5k.id, p10k.id, p10k.id])
+        self.assertTrue(invs[0].start_date < invs[1].start_date < invs[2].start_date)
+        self.assertEqual(Withdrawal.objects.filter(user=demo_user).count(), 4)
+        wdr_amounts = list(
+            Withdrawal.objects.filter(user=demo_user).order_by('created_at').values_list('amount', flat=True)
+        )
+        for amt in wdr_amounts:
+            self.assertEqual(amt % Decimal('100.00'), Decimal('0.00'))
+        self.assertGreater(len(set(wdr_amounts)), 1)
+        demo_user.wallet.refresh_from_db()
+        self.assertGreater(demo_user.wallet.total_roi_earned, Decimal('0.00'))
+        self.assertGreater(demo_user.wallet.total_withdrawn, Decimal('0.00'))
+
 
 class PendingInvestmentRequestLimitTests(TestCase):
     def setUp(self):
